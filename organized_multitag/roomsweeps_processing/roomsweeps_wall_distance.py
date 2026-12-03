@@ -29,9 +29,11 @@ out in turn, and the other experiments' copies of its label pairs are dropped fr
     python roomsweeps_wall_distance.py --loo --no-loo-dedup  # … keeping the held-out label pairs' other copies in training
     python roomsweeps_wall_distance.py --max-wall-cm 200   # only links within 200 cm of their closest parallel wall
     python roomsweeps_wall_distance.py --data-version improvedv1  # read <name>_improvedv1.csv (robust MPP + p70)
+    python roomsweeps_wall_distance.py --data-version improvedv2  # … + S11 magnitude in linear units, not dB
+    python roomsweeps_wall_distance.py --data-version improvedv3  # … + real -> sim delay / attenuation correction
 
 --data-version (in every roomsweeps_wall_distance*.py) picks the experiment CSV: the collected one (default) or the
-one rewritten by phase_calc_improvements/reprocess_improvedv1.py; improvedv1 outputs get an _improvedv1 suffix.
+one rewritten by phase_calc_improvements/reprocess_improvedv<N>.py; those outputs get an _improvedv<N> suffix.
 """
 import argparse
 import re
@@ -151,16 +153,21 @@ def tag_num(name):
 #
 # Each experiment folder holds the collected <name>.csv and, after
 # phase_calc_improvements/reprocess_improvedv1.py, <name>_improvedv1.csv (robust MPP extraction + 70th-percentile
-# channel aggregation). --data-version picks which one is read; the default stays the original CSV.
+# channel aggregation), and after reprocess_improvedv2.py, <name>_improvedv2.csv (v1 + the S11 amplitude converted
+# from dB to linear before the phase fit). --data-version picks which one is read; the default stays the original CSV.
 
-DATA_VERSIONS = {"original": "", "improvedv1": "_improvedv1"}   # version -> CSV stem suffix
+# reprocess_improvedv3.py writes <name>_improvedv3.csv (v2 + the observed real -> sim transformation: 2.65 ns delay
+# removed from the phase, beta / 0.481, plus a "PV Out Of Range" flag).
+DATA_VERSIONS = {"original": "", "improvedv1": "_improvedv1", "improvedv2": "_improvedv2",
+                 "improvedv3": "_improvedv3"}   # version -> CSV stem suffix
 DATA_VERSION = "original"
 
 
 def add_data_version_arg(ap):
     ap.add_argument("--data-version", choices=list(DATA_VERSIONS), default="original",
-                    help="experiment CSV to read: the original collection, or <name>_improvedv1.csv from "
-                         "phase_calc_improvements/reprocess_improvedv1.py (outputs then get an _improvedv1 suffix)")
+                    help="experiment CSV to read: the original collection, or <name>_improvedv<N>.csv from "
+                         "phase_calc_improvements/reprocess_improvedv<N>.py (v1: robust MPP + p70; v2: v1 + linear "
+                         "S11 magnitude; v3: v2 + real -> sim delay / attenuation correction). Outputs then get an _improvedv<N> suffix")
 
 
 def set_data_version(version):
@@ -171,7 +178,7 @@ def set_data_version(version):
 
 
 def version_tag():
-    """Suffix for output file names: '' for the original data, '_improvedv1' otherwise."""
+    """Suffix for output file names: '' for the original data, '_improvedv<N>' otherwise."""
     return DATA_VERSIONS[DATA_VERSION]
 
 

@@ -72,7 +72,7 @@ def load_positions(exc_dir):
     return {int(str(t).strip()): int(str(l).strip()) for t, l in zip(df.iloc[:, 0], df.iloc[:, 1])}
 
 
-DATA_VERSIONS = {"original": "", "improvedv1": "_improvedv1"}   # --data-version -> CSV stem suffix
+DATA_VERSIONS = {"original": "", "improvedv1": "_improvedv1", "improvedv2": "_improvedv2", "improvedv3": "_improvedv3"}   # --data-version -> stem suffix
 
 
 def experiment_csv(exc_dir, version="original"):

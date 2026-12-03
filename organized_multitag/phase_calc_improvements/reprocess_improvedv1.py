@@ -51,7 +51,7 @@ def experiment_csvs(data_dir):
     """The one experiment CSV of each sub-directory (ignoring previous outputs)."""
     out = []
     for sub in sorted((p for p in Path(data_dir).iterdir() if p.is_dir()), key=lambda p: (len(p.name), p.name)):
-        csvs = [c for c in sub.glob("*.csv") if not c.stem.endswith(SUFFIX)]
+        csvs = [c for c in sub.glob("*.csv") if not re.search(r"_improvedv\d+$", c.stem)]   # any v<N> output
         if len(csvs) != 1:
             print(f"  skip {sub.name}: {len(csvs)} experiment CSVs ({[c.name for c in csvs]})")
             continue
