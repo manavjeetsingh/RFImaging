@@ -11,6 +11,7 @@ reconstruction_out
 roomsweeps_wall_distance_pca_out
 reconstruction_nonparallel_out
 *.mp4
+*.png
 roomsweeps_wall_distance_error_correction_out
 Error_correction.pdf
 roomsweeps_wall_distance_alllinks_pca_out

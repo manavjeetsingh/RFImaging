@@ -132,69 +132,7 @@ def load_bidir(exp):
 
 # ---------------------------------------------------------------- phase / attenuation noise (--phase-noise, --attn-noise)
 
-PHASE_COL, V_COL, BETA_COL = "Unidirectional Phase (deg)", "Unidirectional V", "Unidirectional beta"
-
-
-def load_noise_json(path):
-    """JSON {"<freq MHz>": sd, ..., optional "default": sd} -> ({freq MHz (float): sd}, default or None)."""
-    with open(path) as f:
-        raw = json.load(f)
-    if not isinstance(raw, dict):
-        raise SystemExit(f"{path}: expected a JSON object {{\"<freq MHz>\": sd, ...}}")
-    default = raw.pop("default", None)
-    table = {}
-    for k, v in raw.items():
-        try:
-            table[float(k)] = float(v)
-        except ValueError:
-            raise SystemExit(f"{path}: key {k!r} is not a frequency in MHz (or \"default\")")
-    if any(v < 0 for v in table.values()) or (default is not None and default < 0):
-        raise SystemExit(f"{path}: standard deviations must be >= 0")
-    return table, (None if default is None else float(default))
-
-
-def noise_sd_map(freqs, table, default, path):
-    """{freq: sd deg} for every frequency in freqs (MHz); frequencies missing from the JSON take "default"."""
-    out, missing = {}, []
-    for f in sorted(set(np.asarray(freqs, float))):
-        if f in table:
-            out[f] = table[f]
-        elif default is not None:
-            out[f] = default
-        else:
-            missing.append(f)
-    if missing:
-        raise SystemExit(f"{path}: no standard deviation for {', '.join(f'{f:g}' for f in missing)} MHz "
-                         f"(add them or a \"default\")")
-    return out
-
-
-def noisy_bidir(raw, phase=None, attn=None):
-    """Bidirectional table of raw (an experiment's real-format rows) with noise; phase / attn: (sd_map, level, rng) or
-    None. Phase: zero-mean normal, sd in degrees. Attenuation: multiplicative exp(N(0, sd/100)), sd in percent.
-    level "unidirectional": on every Rx/Tx row (phase; V and β independently), then bidirectional() as usual;
-    "bidirectional": on θ̂ (mod π) / α̂ after bidirectional()."""
-    def sd_of(freqs, spec):
-        return freqs.astype(float).map(spec[0]).to_numpy()
-
-    df = raw
-    if (phase and phase[1] == "unidirectional") or (attn and attn[1] == "unidirectional"):
-        df = raw.copy()
-        if phase and phase[1] == "unidirectional":
-            sd, rng = sd_of(df["Frequency (MHz)"], phase), phase[2]
-            df[PHASE_COL] = (df[PHASE_COL] + rng.normal(0.0, 1.0, len(df)) * sd + 180.0) % 360.0 - 180.0
-        if attn and attn[1] == "unidirectional":
-            sd, rng = sd_of(df["Frequency (MHz)"], attn) / 100.0, attn[2]
-            for col in (V_COL, BETA_COL):
-                df[col] = df[col] * np.exp(rng.normal(0.0, 1.0, len(df)) * sd)
-    b = sim.bidirectional(df)
-    if phase and phase[1] == "bidirectional":
-        sd, rng = sd_of(b["freq"], phase), phase[2]
-        b["THETA"] = (b["THETA"] + np.deg2rad(rng.normal(0.0, 1.0, len(b)) * sd)) % np.pi
-    if attn and attn[1] == "bidirectional":
-        sd, rng = sd_of(b["freq"], attn) / 100.0, attn[2]
-        b["alpha"] = b["alpha"] * np.exp(rng.normal(0.0, 1.0, len(b)) * sd)
-    return b
+from roomsweeps_sim_common import load_noise_json, noise_sd_map, noisy_bidir  # noqa: E402,F401  (moved there)
 
 
 def with_noisy_training(fit_fn, X_train_copies, X_test):

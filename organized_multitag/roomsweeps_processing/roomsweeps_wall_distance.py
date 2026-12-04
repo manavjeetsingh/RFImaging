@@ -158,8 +158,10 @@ def tag_num(name):
 
 # reprocess_improvedv3.py writes <name>_improvedv3.csv (v2 + the observed real -> sim transformation: 2.65 ns delay
 # removed from the phase, beta / 0.481, plus a "PV Out Of Range" flag).
+# reprocess_improvedv4.py writes <name>_improvedv4.csv (v3 with the S11 read as linear amplitude from
+# all_s11_linear.csv and a 2.5 ns delay instead of 2.65 ns; same columns as v3).
 DATA_VERSIONS = {"original": "", "improvedv1": "_improvedv1", "improvedv2": "_improvedv2",
-                 "improvedv3": "_improvedv3"}   # version -> CSV stem suffix
+                 "improvedv3": "_improvedv3", "improvedv4": "_improvedv4"}   # version -> CSV stem suffix
 DATA_VERSION = "original"
 
 
@@ -167,7 +169,8 @@ def add_data_version_arg(ap):
     ap.add_argument("--data-version", choices=list(DATA_VERSIONS), default="original",
                     help="experiment CSV to read: the original collection, or <name>_improvedv<N>.csv from "
                          "phase_calc_improvements/reprocess_improvedv<N>.py (v1: robust MPP + p70; v2: v1 + linear "
-                         "S11 magnitude; v3: v2 + real -> sim delay / attenuation correction). Outputs then get an _improvedv<N> suffix")
+                         "S11 magnitude; v3: v2 + real -> sim delay / attenuation correction; v4: v3 with all_s11_linear.csv "
+                         "and a 2.5 ns delay). Outputs then get an _improvedv<N> suffix")
 
 
 def set_data_version(version):
