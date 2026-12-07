@@ -13,7 +13,7 @@ Figures (ellipse_wall_visualize_out/):
   fig3_geometry_checks.png    |Tag1 Tag2| = d, wall-bounce path = 2a, incidence angle vs pose, tag–wall distances
   fig4_channel_vs_pose.png    tag-to-tag channel h_link vs pose at one frequency: wall vs no reflection, and the
                               wall echo relative to line of sight, (h_wall − h_LOS) / h_LOS
-  fig5_phase_vs_freq.png      link phase and estimated phase Θ̂ (exciter 0, Rx Tag1 ← Tx Tag2) vs frequency
+  fig5_phase_vs_freq.png      link phase and Θ = (θ12 + θ21)/2 mod π (exciter 0) vs frequency
   fig6_summary_maps.png       per ellipse (d × Δ): echo strength and how much the wall moves the phase
   summary.txt                 the numeric checks
 
@@ -118,10 +118,10 @@ def fig_poses(cfg, links, d, delta, out):
     grid(ax)
     r0 = L.iloc[0]
     ax.set_title(f"d = {r0.d_m * 100:.0f} cm, Δ = 2a − d = {r0.excess_path_m * 100:.0f} cm  (a = {r0.a_m:.3f} m, "
-                 f"b = {r0.b_m:.3f} m): {K} poses, wall tangent every 1/{K} of the perimeter", color=INK)
+                 f"b = {r0.b_m:.3f} m)\n{K} poses, wall tangent every 1/{K} of the perimeter", color=INK)
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1))
     fig.tight_layout()
-    fig.savefig(out, dpi=140)
+    fig.savefig(out, dpi=140, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -270,20 +270,27 @@ def fig_phase_vs_freq(links, chan_w, chan_f, meas_w, meas_f, d, delta, out):
             axes[0, j].plot(c["freq_mhz"], np.rad2deg(np.unwrap(np.deg2rad(c["h_phase_deg"]))), color=col,
                             marker=mk, ms=3, label=lab)
         for meas, col, mk, lab in ((meas_w, WALL_C, "o", "wall"), (meas_f, FREE_C, "s", "no reflection")):
-            m = meas[(meas["link"] == link) & (meas["exciter"] == 0) & (meas["Rx"] == "Tag1")].sort_values("freq_mhz")
-            axes[1, j].plot(m["freq_mhz"], np.rad2deg(np.unwrap(np.deg2rad(m["phase_deg"]))), color=col, marker=mk,
+            m = meas[(meas["link"] == link) & (meas["exciter"] == 0)]
+            t12 = m[m["Rx"] == "Tag1"].set_index("freq_mhz").sort_index()["phase_deg"]
+            t21 = m[m["Rx"] == "Tag2"].set_index("freq_mhz").sort_index()["phase_deg"]
+            big_theta = np.rad2deg(((np.deg2rad(t12) + np.deg2rad(t21)) / 2) % np.pi)   # Θ = (θ12 + θ21)/2 mod π
+            x, y = big_theta.index.to_numpy(float), big_theta.to_numpy()
+            jump = np.flatnonzero(np.abs(np.diff(y)) > 90)                               # break the line at wraps
+            axes[1, j].plot(np.insert(x, jump + 1, np.nan), np.insert(y, jump + 1, np.nan), color=col, marker=mk,
                             ms=3, label=lab)
+            axes[1, j].set_ylim(0, 180)
+            axes[1, j].set_yticks([0, 45, 90, 135, 180])
         axes[0, j].set_title(f"pose {k}: incidence {r.incidence_deg:.0f}°, link at {r.link_angle_deg:.0f}° to wall\n"
                              f"Tag1 {r.tag1_wall_m:.2f} m, Tag2 {r.tag2_wall_m:.2f} m from wall", fontsize=8.5)
         axes[1, j].set_xlabel("frequency (MHz)")
         for a in axes[:, j]:
             grid(a)
     axes[0, 0].set_ylabel("∠h_link, unwrapped (deg)")
-    axes[1, 0].set_ylabel("estimated Θ̂ (exciter 0, Rx Tag1), unwrapped (deg)")
+    axes[1, 0].set_ylabel("Θ = (θ12 + θ21)/2 mod π, exciter 0 (deg)")
     axes[0, 0].legend()
     r0 = L.iloc[0]
     fig.suptitle(f"d = {r0.d_m * 100:.0f} cm, Δ = {r0.excess_path_m * 100:.0f} cm: top = tag-to-tag channel only, "
-                 f"bottom = estimator output (VNA S11 of Tag2, exciter terms included)", color=INK, fontsize=10)
+                 f"bottom = estimator output Θ = (θ12 + θ21)/2 mod π (VNA S11 of both tags, exciter terms included)", color=INK, fontsize=10)
     fig.tight_layout()
     fig.savefig(out, dpi=130)
     plt.close(fig)
