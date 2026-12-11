@@ -48,7 +48,8 @@ import pandas as pd
 
 import phase_calc_original as pco
 import reprocess_improvedv2 as v2
-from reprocess_improvedv1 import channels_from_header, output_columns, process_row, PHASE_COLS, SPIKE_COL
+from reprocess_improvedv1 import (channels_from_header, output_columns, process_row, agg_name, PERCENTILE, PHASE_COLS,
+                                  SPIKE_COL)
 
 SUFFIX = "_improvedv3"
 CHUNK_ROWS = 2000
@@ -85,8 +86,8 @@ def _text(x):
     return [repr(float(v)) if np.isfinite(v) else "" for v in x]
 
 
-def transform_chunk(df, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio):
-    """Add the v3 columns to a chunk of v2 rows (all text) in place."""
+def transform_chunk(df, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio, q=PERCENTILE):
+    """Add the v3 columns to a chunk of v2 rows (all text) in place. The PV flag is judged on Channel_<k>_p<q>."""
     f_mhz = _num(df[FREQ_COL]).to_numpy()
     phase, beta = _num(df[PHASE_COL]).to_numpy(), _num(df[BETA_COL]).to_numpy()
     df[PHASE_V2_COL], df[BETA_V2_COL] = df[PHASE_COL], df[BETA_COL]
@@ -94,32 +95,34 @@ def transform_chunk(df, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio):
     df[PHASE_COL] = _text(180.0 - (180.0 - shifted) % 360.0)          # wrap to (-180, 180]
     df[BETA_COL] = _text(beta / alpha_ratio)
 
-    p70 = np.column_stack([_num(df[f"Channel_{k}_p70"]).to_numpy() for k in channels])
+    agg_mv = np.column_stack([_num(df[f"Channel_{k}_{agg_name(q)}"]).to_numpy() for k in channels])
     lo_hi = np.array([pv_ranges.get((tag_mac.get(rx, ""), int(f)) if np.isfinite(f) else None, (np.nan, np.nan))
                       for rx, f in zip(df["Rx"], f_mhz)])
     with np.errstate(invalid="ignore"):
-        flag = np.where((p70 >= CLIP_MV).any(1), "clipped",
-                        np.where((p70 > lo_hi[:, 1:2]).any(1), "above",
-                                 np.where((p70 < lo_hi[:, 0:1]).any(1), "below", "")))
+        flag = np.where((agg_mv >= CLIP_MV).any(1), "clipped",
+                        np.where((agg_mv > lo_hi[:, 1:2]).any(1), "above",
+                                 np.where((agg_mv < lo_hi[:, 0:1]).any(1), "below", "")))
     df[PV_FLAG_COL] = flag
     return df
 
 
-def v3_columns(cols, channels):
+def v3_columns(cols, channels, q=PERCENTILE):
     has_v2_cols = any(c.startswith("Channel_") and c.endswith("_p70") for c in cols)   # a v2 CSV (--from-v2)
-    base = cols if has_v2_cols else output_columns(cols, channels)
+    base = cols if has_v2_cols else output_columns(cols, channels, q)
     return [c for c in base if c not in (PHASE_V2_COL, BETA_V2_COL, PV_FLAG_COL)] + [PHASE_V2_COL, BETA_V2_COL,
                                                                                       PV_FLAG_COL]
 
 
-def v2_rows(csv, channels, cfg, tag_mac, errors):
-    """Chunks of v2 rows recomputed from the traces of the collected CSV (reprocess_improvedv2's processing)."""
-    recomputed = PHASE_COLS + [SPIKE_COL] + [f"Channel_{k}_{s}" for k in channels for s in ("voltages", "median", "p70")]
+def v2_rows(csv, channels, cfg, tag_mac, errors, q=PERCENTILE):
+    """Chunks of v2 rows recomputed from the traces of the collected CSV (reprocess_improvedv2's processing), with the
+    q-th percentile channel aggregate."""
+    recomputed = PHASE_COLS + [SPIKE_COL] + [f"Channel_{k}_{s}" for k in channels
+                                             for s in ("voltages", "median", agg_name(q))]
     for chunk in pd.read_csv(csv, dtype=str, keep_default_na=False, chunksize=CHUNK_ROWS):
         rows = []
         for r in chunk.to_dict("records"):
             try:
-                r.update(process_row(r, channels, cfg, tag_mac))
+                r.update(process_row(r, channels, cfg, tag_mac, q))
             except Exception as e:
                 errors.append(f"{r.get('Rx')} <- {r.get('Tx')} run {r.get('Run Exp Num')}: {type(e).__name__}: {e}")
                 r.update({c: "" for c in recomputed})

@@ -422,3 +422,139 @@ def fit_ellipses(G, freqs, model="clutter", constrained=False, min_gap=None, n_s
     p = ellipse_params(L12, Lp12)
     return pd.DataFrame({**(index or {}), "L12_hat": L12, "Lp12_hat": Lp12, "a_hat": p["a"], "b_hat": p["b"],
                          "eccentricity_hat": p["e"], "residual": J, **extra})
+
+
+# ---------------------------------------------------------------- §7 with the direct path known (L12 from elsewhere)
+# tag_ellipse.pdf §7 (Eq. 15-18) with L12 fixed, e.g. from a distance SVR. Step 1: grid over (L'12, L_r) only, six
+# coefficients free (Eq. 15-16), the lowest J (Eq. 17). Step 2: from the grid result, amplitudes a12, a'12, a_r =
+# square roots of the first three entries of p̂, signs chosen to match the cross terms 2a12a'12 and 2a12a_r; then
+# Eq. 18 over the two remaining lengths and three complex amplitudes (8 real unknowns) by bounded least squares.
+# real_amps=True: a12, a'12, a_r real (as in Eq. 15 of the note). The starts still come from the complex-coefficient
+# grid (its J is smooth on the c/B scale); with real coefficients J oscillates every ≈ λ/2, so each start is moved to the
+# lowest-J (ℓ1, ℓ2) of a 1 cm scan within ±20 cm (local_scan_real, six real coefficients: least squares on the stacked
+# real and imaginary parts, Φ_r = [Re Φ; Im Φ], G_r = [Re G; Im G]); then Eq. 18 with 5 real unknowns (2 lengths, 3
+# real amplitudes).
+
+
+def _stack_real(Phi, G):
+    """[Re; Im] stacking along the frequency axis: Phi (..., N, c) -> (..., 2N, c), G (N,) -> (2N,)."""
+    return np.concatenate([Phi.real, Phi.imag], axis=-2), np.concatenate([G.real, G.imag])
+
+
+def fit_amplitudes_real(G, Phi):
+    """Real coefficients p̂ = argmin ||G − Φp||² over p ∈ ℝ^c and the residual J."""
+    M, g = _stack_real(Phi, G)
+    p = np.linalg.lstsq(M, g, rcond=None)[0]
+    return p, float(np.sum((g - M @ p) ** 2))
+
+def grid_search_fixed_L12(G, freqs, L12, Lp_max=7.0, step=0.05, min_gap=0.3, n_starts=3, sep=0.3):
+    """Step 1 for one link: trial (L'12, L_r) with L12 + min_gap ≤ L'12, L'12 + min_gap ≤ L_r ≤ Lp_max (the model is
+    symmetric in the two with free coefficients, so one order suffices). Returns up to n_starts (ℓ1, ℓ2) with the
+    lowest J, each more than `sep` from those picked before."""
+    lp = np.arange(L12 + min_gap, Lp_max + 1e-9, step)
+    A, B = np.meshgrid(lp, lp, indexing="ij")
+    keep = B >= A + min_gap - 1e-9
+    A, B = A[keep], B[keep]
+    Q = np.linalg.qr(steering_matrix3(freqs, np.full_like(A, L12), A, B))[0]        # (K, N, 6)
+    J = np.sum(np.abs(G) ** 2) - np.sum(np.abs(np.einsum("knc,n->kc", Q.conj(), G)) ** 2, axis=1)
+    picked = []
+    for k in np.argsort(J):
+        if all(max(abs(A[k] - A[q]), abs(B[k] - B[q])) > sep for q in picked):
+            picked.append(k)
+            if len(picked) == n_starts:
+                break
+    return np.column_stack([A[picked], B[picked]])
+
+
+def note_amplitudes(p, real_amps=False):
+    """Step 2 start: a = √(first three entries of p̂), the signs of a'12 and a_r chosen so that 2a12a'12 and 2a12a_r
+    match the fourth and fifth entries. real_amps: p̂ real, a = √max(p̂, 0) real."""
+    a = np.sqrt(np.clip(np.real(p[:3]), 0, None)) if real_amps else np.sqrt(p[:3].astype(complex))
+    for i, c in ((1, p[3]), (2, p[4])):
+        if abs(-2 * a[0] * a[i] - c) < abs(2 * a[0] * a[i] - c):
+            a[i] = -a[i]
+    return a
+
+
+def local_scan_real(G, freqs, L12, l1, l2, min_gap=0.3, half=0.2, step=0.01):
+    """Real amplitudes: J no longer absorbs the carrier phase, so it oscillates every ≈ λ/2 in each length and a
+    start from the (smooth) complex-coefficient grid can sit on the wrong fringe; a sign flip of a weak amplitude
+    looks like a λ/2 shift of its length. Scan ℓ1, ℓ2 on a `step` grid within ±half of the start (gaps ≥ min_gap) with
+    six real coefficients and return the (ℓ1, ℓ2) of lowest J."""
+    d = np.arange(-half, half + 1e-9, step)
+    A, B = np.meshgrid(l1 + d, l2 + d, indexing="ij")
+    keep = (A >= L12 + min_gap - 1e-9) & (B >= A + min_gap - 1e-9)
+    A, B = A[keep], B[keep]
+    if not len(A):
+        return l1, l2
+    M, g = _stack_real(steering_matrix3(freqs, np.full_like(A, L12), A, B), G)
+    Q = np.linalg.qr(M)[0]
+    J = np.sum(g ** 2) - np.sum(np.einsum("knc,n->kc", Q, g) ** 2, axis=1)
+    k = int(np.argmin(J))
+    return A[k], B[k]
+
+
+def refine_fixed_L12(G, freqs, L12, l_init, min_gap=0.3, real_amps=False):
+    """Eq. 18 with L12 fixed: G = (a12 e^{-j2πL12/λ} + a'12 e^{-j2πℓ1/λ} + a_r e^{-j2πℓ2/λ})², unknowns ℓ1, ℓ2 and
+    the three complex amplitudes. ℓ1 = L12 + δ1, ℓ2 = ℓ1 + δ2 with δ ≥ min_gap keep the order and gaps of the grid
+    (bounded trust-region least squares, as refine_structured; an unbounded Levenberg-Marquardt step can throw the
+    lengths far off). real_amps: the three amplitudes real (5 unknowns). Returns (lengths (3,), amps (3,), J/||G||²)."""
+    l1, l2 = l_init
+    if real_amps:
+        l1, l2 = local_scan_real(G, freqs, L12, l1, l2, min_gap)
+    Phi = steering_matrix3(freqs, L12, l1, l2)
+    p = fit_amplitudes_real(G, Phi)[0] if real_amps else fit_amplitudes(G, Phi)[0]
+    scale = np.sqrt(np.sum(np.abs(G) ** 2))
+    a0 = note_amplitudes(p, real_amps) / np.sqrt(scale)
+    k = 2j * np.pi * freqs / C_LIGHT
+
+    def lengths(x):
+        return np.array([L12, L12 + x[0], L12 + x[0] + x[1]])
+
+    def amps(x):
+        return (x[2:5] if real_amps else x[2::2] + 1j * x[3::2]) * np.sqrt(scale)
+
+    def res(x):
+        r = (G - (np.exp(-k[:, None] * lengths(x)[None]) @ amps(x)) ** 2) / scale
+        return np.concatenate([r.real, r.imag])
+
+    d0 = np.maximum([l1 - L12, l2 - l1], min_gap * 1.001)
+    x0 = np.concatenate([d0, a0.real if real_amps else np.column_stack([a0.real, a0.imag]).ravel()])
+    n_amp = 3 if real_amps else 6
+    lb = np.r_[min_gap, min_gap, np.full(n_amp, -np.inf)]
+    r = least_squares(res, x0, bounds=(lb, np.full(2 + n_amp, np.inf)))
+    return lengths(r.x), amps(r.x).astype(complex), float(np.sum(r.fun ** 2))
+
+
+def _fit_fixed_L12_link(args):
+    g, freqs, L12, min_gap, n_starts, real_amps = args
+    if not (np.isfinite(L12) and np.isfinite(g).all()):
+        return (np.nan,) * 7
+    best = None
+    for l_init in grid_search_fixed_L12(g, freqs, L12, min_gap=min_gap, n_starts=n_starts):   # complex grid: smooth J
+        fit = refine_fixed_L12(g, freqs, L12, l_init, min_gap, real_amps)
+        if best is None or fit[2] < best[2]:
+            best = fit
+    lengths, amps, J = best
+    i1, i2 = (1, 2) if abs(amps[1]) >= abs(amps[2]) else (2, 1)      # L'12 = the stronger reflected path
+    return lengths[0], lengths[i1], lengths[i2], abs(amps[0]), abs(amps[i1]), abs(amps[i2]), J
+
+
+def fit_ellipses_fixed_L12(G, freqs, L12, min_gap=0.3, n_starts=3, n_jobs=None, real_amps=False):
+    """§7 (Eq. 15-18) for every row of G (links, N; band-limited and compensated) with the direct path fixed to
+    L12 (links,). L'12 = the stronger of the two reflected paths, L_r the other. DataFrame: L12_hat (= L12), Lp12_hat,
+    Lr_hat, amp_direct, amp_wall, amp_clutter, residual (J/||G||²), a_hat, b_hat, eccentricity_hat.
+    real_amps: a12, a'12, a_r real (Eq. 15 as written in the note); default complex."""
+    import multiprocessing as mp
+    import os
+    tasks = [(g, freqs, float(l), min_gap, n_starts, real_amps) for g, l in zip(G, L12)]
+    n_jobs = os.cpu_count() if n_jobs is None else n_jobs
+    if n_jobs > 1 and len(tasks) > 1:
+        with mp.get_context("fork").Pool(n_jobs) as pool:
+            out = pool.map(_fit_fixed_L12_link, tasks, chunksize=max(1, len(tasks) // (4 * n_jobs)))
+    else:
+        out = [_fit_fixed_L12_link(t) for t in tasks]
+    out = pd.DataFrame(out, columns=["L12_hat", "Lp12_hat", "Lr_hat", "amp_direct", "amp_wall", "amp_clutter",
+                                     "residual"])
+    p = ellipse_params(out.L12_hat, out.Lp12_hat)
+    return out.assign(a_hat=p["a"], b_hat=p["b"], eccentricity_hat=p["e"])

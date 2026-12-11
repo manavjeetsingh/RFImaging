@@ -47,11 +47,16 @@ PHASE_COLS = ["Unidirectional Phase (deg)", "Unidirectional V", "Unidirectional 
 SPIKE_COL = "Spikes Replaced"
 
 
+def agg_name(q=PERCENTILE):
+    """Column tag of the q-th percentile channel aggregate: Channel_<k>_p70 for q = 70, Channel_<k>_p30 for q = 30."""
+    return f"p{q:g}"
+
+
 def experiment_csvs(data_dir):
     """The one experiment CSV of each sub-directory (ignoring previous outputs)."""
     out = []
     for sub in sorted((p for p in Path(data_dir).iterdir() if p.is_dir()), key=lambda p: (len(p.name), p.name)):
-        csvs = [c for c in sub.glob("*.csv") if not re.search(r"_improvedv\d+$", c.stem)]   # any v<N> output
+        csvs = [c for c in sub.glob("*.csv") if not re.search(r"_improvedv\d+(_p\d+)?$", c.stem)]   # any v<N> output
         if len(csvs) != 1:
             print(f"  skip {sub.name}: {len(csvs)} experiment CSVs ({[c.name for c in csvs]})")
             continue
@@ -64,14 +69,16 @@ def channels_from_header(cols):
     return ch or DEFAULT_CHANNELS
 
 
-def output_columns(cols, channels):
-    """Input column order, with Channel_<k>_p70 after each Channel_<k>_median and Spikes Replaced at the end."""
+def output_columns(cols, channels, q=PERCENTILE):
+    """Input column order, with Channel_<k>_p<q> after each Channel_<k>_median and Spikes Replaced at the end.
+    Collection CSVs written since collection.py stores p<q> / Spikes Replaced itself keep their own positions."""
+    agg = agg_name(q)
     out = []
     for c in cols:
         out.append(c)
-        if c.startswith("Channel_") and c.endswith("_median"):
-            out.append(c.replace("_median", "_p70"))
-    missing = [f"Channel_{k}_{s}" for k in channels for s in ("voltages", "median", "p70") if f"Channel_{k}_{s}" not in out]
+        if c.startswith("Channel_") and c.endswith("_median") and c.replace("_median", f"_{agg}") not in cols:
+            out.append(c.replace("_median", f"_{agg}"))
+    missing = [f"Channel_{k}_{s}" for k in channels for s in ("voltages", "median", agg) if f"Channel_{k}_{s}" not in out]
     return out + missing + ([SPIKE_COL] if SPIKE_COL not in out else [])
 
 
@@ -100,18 +107,19 @@ def parse_trace(text):
         return np.array(vals)
 
 
-def process_row(row, channels, cfg, tag_mac):
-    """{column: text} of the recomputed columns for one row (all text so the CSV round-trips like the input)."""
+def process_row(row, channels, cfg, tag_mac, q=PERCENTILE):
+    """{column: text} of the recomputed columns for one row (all text so the CSV round-trips like the input).
+    The phase uses the q-th percentile of each channel's samples, stored as Channel_<k>_p<q>."""
     v = parse_trace(row[VOLT_COL])
     medians, samples, _, spikes = mppr.segment_capture_robust(v, channels, **grid_kwargs(row))
     theta, V, beta, p70 = pci.cal_theta_et_al_percentile(samples, tag_mac[row["Rx"]], tag_mac[row["Tx"]], cfg,
-                                                         float(row[FREQ_COL]) * 1e6, q=PERCENTILE)
+                                                         float(row[FREQ_COL]) * 1e6, q=q)
     out = {PHASE_COLS[0]: repr(theta), PHASE_COLS[1]: repr(V), PHASE_COLS[2]: repr(beta),
            SPIKE_COL: str(int(spikes.sum()))}
     for k in channels:
         out[f"Channel_{k}_voltages"] = str(samples[k].tolist())
         out[f"Channel_{k}_median"] = repr(medians[k])
-        out[f"Channel_{k}_p70"] = repr(p70[k])
+        out[f"Channel_{k}_{agg_name(q)}"] = repr(p70[k])
     return out
 
 

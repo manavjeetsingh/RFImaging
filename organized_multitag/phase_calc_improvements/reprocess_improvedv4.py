@@ -16,6 +16,11 @@ measured on the multitag ranging data against ground-truth distances: the unwrap
 2.5 ns at collection time (its HW_DELAY_NS), so the live "Unidirectional Phase (deg)" of new data already has it removed;
 v4 recomputes from the traces and does not depend on that column. The beta / --alpha-ratio scaling is v3's, unchanged.
 
+The channel aggregate. BladeRF collections use the 70th percentile of each channel's samples (Channel_<k>_p70); the
+RF-generator collections take the 30th percentile and record it in their 'Aggregation Percentile' column. v4 uses the
+percentile the collection CSV records (70 when it has no such column; --percentile overrides) and stores it as
+Channel_<k>_p<q> (p70 or p30); real_ellipse_data.read_processed_csv picks up whichever the CSV holds.
+
 v4 always recomputes the phases from 'Voltages (mV)' (there is no --from-v2: the S11 is the thing that changes).
 For each sub-directory of DATA_DIR holding an experiment CSV <name>.csv, writes <name>_improvedv4.csv next to it with
 the same columns as v3:
@@ -27,10 +32,12 @@ Read the outputs with --data-version improvedv4.
     python reprocess_improvedv4.py ../roomsweeps_data
     python reprocess_improvedv4.py ../roomsweeps_data --overwrite --jobs 16
     python reprocess_improvedv4.py ../roomsweeps_data --s11-linear /path/to/all_s11_linear.csv
+    python reprocess_improvedv4.py ../wall_dist_rfgen_data --flat        # one CSV per position, no sub-directories
 """
 import argparse
 import ast
 import os
+import re
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -41,12 +48,24 @@ import pandas as pd
 import phase_calc_original as pco
 import reprocess_improvedv2 as v2
 import reprocess_improvedv3 as v3
-from reprocess_improvedv1 import channels_from_header
+from reprocess_improvedv1 import channels_from_header, PERCENTILE
 
 SUFFIX = "_improvedv4"
 DELAY_NS = 2.5           # hardware delay removed from every unidirectional phase (ns); v3.DELAY_NS is 2.65
 S11_LINEAR_PATH = v2.CALIB_DIR / "VNA_data_Sept2026/processed/all_s11_linear.csv"
 LINEAR_MAX = 1.05        # a passive load has |S11| <= 1 (same margin as vna_data_prc_linear.py)
+PERCENTILE_COL = "Aggregation Percentile"   # written by the RF-generator collection (30)
+
+
+def collection_percentile(csv, default=PERCENTILE):
+    """The channel-aggregate percentile a collection CSV records in its 'Aggregation Percentile' column (one value per
+    file), else default (70, the bladeRF pipeline's)."""
+    if PERCENTILE_COL not in pd.read_csv(csv, nrows=0).columns:
+        return float(default)
+    q = pd.to_numeric(pd.read_csv(csv, usecols=[PERCENTILE_COL])[PERCENTILE_COL], errors="coerce").dropna().unique()
+    if len(q) != 1:
+        raise ValueError(f"{Path(csv).name}: {PERCENTILE_COL} holds {sorted(q)}, expected one value")
+    return float(q[0])
 
 
 def build_s11_cfg_linear(s11_linear):
@@ -76,9 +95,12 @@ def load_hw_config_v4(s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_DATA_PATH):
 
 
 def process_csv(csv, overwrite=False, s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_DATA_PATH,
-                mac_tag_file=v2.MAC_TAG_FILE, delay_ns=DELAY_NS, alpha_ratio=v3.ALPHA_RATIO):
+                mac_tag_file=v2.MAC_TAG_FILE, delay_ns=DELAY_NS, alpha_ratio=v3.ALPHA_RATIO, percentile=None,
+                suffix=SUFFIX):
+    """percentile: channel aggregate (None: the CSV's 'Aggregation Percentile', else 70). suffix: output name
+    <stem><suffix>.csv, e.g. "_improvedv4_p30" to keep a forced-percentile version next to the default one."""
     csv = Path(csv)
-    dst = csv.with_name(f"{csv.stem}{SUFFIX}.csv")
+    dst = csv.with_name(f"{csv.stem}{suffix}.csv")
     if dst.exists() and not overwrite:
         return f"{csv.parent.name}: {dst.name} exists, skipped (--overwrite to redo)"
     t0 = time.time()
@@ -86,19 +108,20 @@ def process_csv(csv, overwrite=False, s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_
     tag_mac, pv_ranges = pco.load_tag_mac_mapping(mac_tag_file), v3.load_pv_ranges(pv_data)
     cols = list(pd.read_csv(csv, nrows=0).columns)
     channels = channels_from_header(cols)
-    out_cols = v3.v3_columns(cols, channels)
+    q = collection_percentile(csv) if percentile is None else float(percentile)
+    out_cols = v3.v3_columns(cols, channels, q)
 
     errors = []
     tmp = dst.with_name(dst.name + ".tmp")
     n, flags = 0, pd.Series(dtype=int)
     with open(tmp, "w", newline="") as fh:
-        for i, chunk in enumerate(v3.v2_rows(csv, channels, cfg, tag_mac, errors)):
-            chunk = v3.transform_chunk(chunk, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio)
+        for i, chunk in enumerate(v3.v2_rows(csv, channels, cfg, tag_mac, errors, q)):
+            chunk = v3.transform_chunk(chunk, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio, q)
             flags = flags.add(chunk[v3.PV_FLAG_COL].replace("", "in range").value_counts(), fill_value=0)
             chunk.reindex(columns=out_cols, fill_value="").to_csv(fh, index=False, header=(i == 0))
             n += len(chunk)
     os.replace(tmp, dst)
-    msg = (f"{csv.parent.name}: {n} rows -> {dst.name} in {time.time() - t0:.0f}s, {len(errors)} failed; "
+    msg = (f"{csv.parent.name}: {n} rows -> {dst.name} (p{q:g}) in {time.time() - t0:.0f}s, {len(errors)} failed; "
            f"PV range: " + ", ".join(f"{k} {int(v)}" for k, v in flags.items()))
     return msg + "".join(f"\n      {e}" for e in errors[:3])
 
@@ -118,6 +141,10 @@ def main():
                     help="PV calibration CSV (all_pv_polynomials.csv; all_pv_measurements.csv must sit next to it)")
     ap.add_argument("--mac-tag-file", type=Path, default=v2.MAC_TAG_FILE,
                     help="tag MAC <-> name mapping (mac-tag-mapping.json)")
+    ap.add_argument("--percentile", type=float, default=None,
+                    help=f"channel aggregate percentile (default: the CSV's '{PERCENTILE_COL}' column, else 70)")
+    ap.add_argument("--flat", action="store_true",
+                    help="data_dir holds the experiment CSVs itself (one per position), not one per sub-directory")
     args = ap.parse_args()
     for f in (args.s11_linear, args.pv_data, args.mac_tag_file):
         if not f.is_file():
@@ -125,13 +152,14 @@ def main():
     if args.alpha_ratio <= 0:
         ap.error("--alpha-ratio must be > 0")
 
-    csvs = v2.experiment_csvs(args.data_dir)
+    csvs = (sorted(c for c in args.data_dir.glob("*.csv") if not re.search(r"_improvedv\d+(_p\d+)?$", c.stem)) if args.flat
+            else v2.experiment_csvs(args.data_dir))
     print(f"{len(csvs)} experiments in {args.data_dir}, {args.jobs} jobs; S11 {args.s11_linear}; delay "
           f"{args.delay_ns:g} ns ({0.36 * args.delay_ns:.3f} deg/MHz), beta / {args.alpha_ratio:g}")
     t0 = time.time()
     with ProcessPoolExecutor(max_workers=args.jobs) as ex:
         futs = {ex.submit(process_csv, c, args.overwrite, args.s11_linear, args.pv_data, args.mac_tag_file,
-                          args.delay_ns, args.alpha_ratio): c for c in csvs}
+                          args.delay_ns, args.alpha_ratio, args.percentile): c for c in csvs}
         for f in as_completed(futs):
             try:
                 print("  " + f.result(), flush=True)

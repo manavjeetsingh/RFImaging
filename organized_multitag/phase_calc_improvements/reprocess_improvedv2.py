@@ -36,7 +36,7 @@ from reprocess_improvedv1 import channels_from_header, output_columns, process_r
 
 SUFFIX = "_improvedv2"
 CHUNK_ROWS = 2000
-VERSIONED = re.compile(r"_improvedv\d+$")   # outputs of any reprocess_improvedv<N>.py
+VERSIONED = re.compile(r"_improvedv\d+(_p\d+)?$")   # outputs of any reprocess_improvedv<N>.py
 
 
 def _firmware_dir():
