@@ -558,3 +558,56 @@ def fit_ellipses_fixed_L12(G, freqs, L12, min_gap=0.3, n_starts=3, n_jobs=None, 
                                      "residual"])
     p = ellipse_params(out.L12_hat, out.Lp12_hat)
     return out.assign(a_hat=p["a"], b_hat=p["b"], eccentricity_hat=p["e"])
+
+
+# ---------------------------------------------------------------- §10 with the direct path known: one reflector only
+# G = (p e^{-j2πL12/λ} + q e^{-j2πL'/λ})² with L12 fixed. Step 1: grid over L' alone with the three coefficients of
+# Eq. 19 free (J smooth on the c/B scale). Step 2: local refinement of L' with free coefficients. Step 3 (constrained):
+# the structured fit with c1² = 4c0c2, unknowns L' and the two complex amplitudes p, q (bounded L' ≥ L12 + min_gap).
+
+def _fit_fixed_L12_single_link(args):
+    g, freqs, L12, min_gap, Lp_max, step, constrained = args
+    if not (np.isfinite(L12) and np.isfinite(g).all()):
+        return (np.nan,) * 5
+    lp = np.arange(L12 + min_gap, Lp_max + 1e-9, step)
+    Q = np.linalg.qr(steering_matrix(freqs, np.full_like(lp, L12), lp))[0]          # (K, N, 3)
+    J = np.sum(np.abs(g) ** 2) - np.sum(np.abs(np.einsum("knc,n->kc", Q.conj(), g)) ** 2, axis=1)
+    lp0 = lp[int(np.argmin(J))]
+    r = minimize(lambda x: residual([L12, x[0]], g, freqs) if x[0] >= L12 + min_gap else 1e3, [lp0],
+                 method="Nelder-Mead", options=dict(xatol=1e-4, fatol=1e-12, maxiter=200))
+    Lp, Jr = float(r.x[0]), float(r.fun)
+    c, _ = fit_amplitudes(g, steering_matrix(freqs, L12, Lp))
+    p, q = np.sqrt(c[0]), (c[1] / (2 * np.sqrt(c[0])) if abs(c[0]) > 0 else np.sqrt(c[2]))
+    if constrained:
+        k = 2j * np.pi * freqs / C_LIGHT
+        scale = np.sqrt(np.sum(np.abs(g) ** 2))
+
+        def res(x):
+            h = (x[1] + 1j * x[2]) * np.exp(-k * L12) + (x[3] + 1j * x[4]) * np.exp(-k * (L12 + x[0]))
+            rr = (g - h ** 2) / scale
+            return np.concatenate([rr.real, rr.imag])
+
+        x0 = [max(Lp - L12, min_gap * 1.001), p.real, p.imag, q.real, q.imag]
+        lb = np.r_[min_gap, np.full(4, -np.inf)]
+        rl = least_squares(res, x0, bounds=(lb, np.full(5, np.inf)))
+        Lp, Jr = L12 + rl.x[0], float(np.sum(rl.fun ** 2))
+        p, q = rl.x[1] + 1j * rl.x[2], rl.x[3] + 1j * rl.x[4]
+    return L12, Lp, abs(p), abs(q), Jr
+
+
+def fit_ellipses_fixed_L12_single(G, freqs, L12, min_gap=0.1, Lp_max=7.0, step=0.02, constrained=True, n_jobs=None):
+    """§10 single-reflector model for every row of G (links, N; band-limited and compensated) with the direct path
+    fixed to L12 (links,): only L'12 and the amplitudes are fitted. constrained: final c1² = 4c0c2 structured fit.
+    DataFrame: L12_hat (= L12), Lp12_hat, amp_direct, amp_wall, residual (J/||G||²), a_hat, b_hat, eccentricity_hat."""
+    import multiprocessing as mp
+    import os
+    tasks = [(g, freqs, float(l), min_gap, Lp_max, step, constrained) for g, l in zip(G, L12)]
+    n_jobs = os.cpu_count() if n_jobs is None else n_jobs
+    if n_jobs > 1 and len(tasks) > 1:
+        with mp.get_context("fork").Pool(n_jobs) as pool:
+            out = pool.map(_fit_fixed_L12_single_link, tasks, chunksize=max(1, len(tasks) // (4 * n_jobs)))
+    else:
+        out = [_fit_fixed_L12_single_link(t) for t in tasks]
+    out = pd.DataFrame(out, columns=["L12_hat", "Lp12_hat", "amp_direct", "amp_wall", "residual"])
+    p = ellipse_params(out.L12_hat, out.Lp12_hat)
+    return out.assign(a_hat=p["a"], b_hat=p["b"], eccentricity_hat=p["e"])

@@ -1,0 +1,474 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,xcolor,tikz}
+\usetikzlibrary{arrows.meta,patterns,decorations.markings}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+% everything added to the original note is red
+\newcommand{\add}[1]{{\color{red}#1}}
+\newenvironment{addblock}{\par\color{red}}{\par}
+
+\title{Tag-to-Tag Reflection Ellipse with Passive Backscatter Tags\\[4pt]
+\large\add{Annotated copy: changes and findings from the code are in red}}
+\date{December 9, 2026 \add{(annotated December 11, 2026)}}
+
+\begin{document}
+\maketitle
+
+\begin{addblock}
+\noindent\textbf{How to read this copy.} Black text is the note as it was. Red text is what the code actually does where
+it differs (\texttt{fixing\_offset/calibration\_loading.py}, \texttt{real\_ellipse\_data.py},
+\texttt{tag\_ellipse\_solver.py}, \texttt{wall\_sweep.py}), and what the real wall sweep
+(\texttt{wall\_sweep\_real.ipynb}: two tags $d = 1.20$\,m apart, parallel to one wall, moved from $s = 30$ to $106$\,cm
+in 2\,cm steps, rfgen and bladeRF collections) showed. Sections~\ref{sec:sweep} and \ref{sec:fixed} are new.
+\end{addblock}
+
+\section{Goal}
+
+An exciter $E$ transmits a single tone. Two passive tags $t_1, t_2$ each have an envelope detector and can backscatter
+with six known antenna reflection coefficients $\Gamma_1,\dots,\Gamma_6$; in state $m$ a tag re-radiates
+$(1-\Gamma_m)$ times the signal it receives. No distances are known.
+
+We want the ellipse with foci $t_1, t_2$ that touches the main wall at the reflection point $R_{12}$:
+\begin{equation}
+|P - t_1| + |P - t_2| = L'_{12}.
+\end{equation}
+It needs two numbers: the direct distance $L_{12}$ and the wall-path length $L'_{12}$.
+
+The tag-to-tag link is modelled with three paths: direct ($L_{12}$), main wall ($L'_{12}$), and one lumped path ($L_r$)
+for all other reflectors. $L_r$ is estimated only so it does not bias $L_{12}$ and $L'_{12}$.
+
+\add{In the code this is \texttt{model="clutter"}, run by \nolinkurl{real_ellipse_data.solve}, which calls
+\nolinkurl{tag_ellipse_solver.fit_ellipses}. The same fit is used for the room sweeps and for the wall sweep.}
+
+\section{Notation}
+
+\begin{tabular}{@{}p{0.33\linewidth}p{0.62\linewidth}@{}}
+\toprule
+Symbol & Meaning\\
+\midrule
+$L_{12}, L'_{12}, L_r$ & tag-to-tag path lengths: direct, via main wall, lumped other reflectors\\
+$a_{12}, a'_{12}, a_r$ & real amplitudes of those three paths \add{(complex in the code, Section~\ref{sec:est})}\\
+$L_1, L'_1, L_{1,r};\ a_1, a'_1, a_{1,r}$ & lengths and amplitudes of the paths $E\to t_1$: direct, via main wall, via other reflectors (same for $t_2$ with subscript 2)\\
+$h_1, h_2$ & channels $E\to t_1$, $E\to t_2$\\
+$h_{12}$ & channel $t_1 \leftrightarrow t_2$ (reciprocal)\\
+$\Gamma_w$ & reflection coefficient of the main wall\\
+$A$ & exciter's complex amplitude (unknown)\\
+$\Gamma_m,\ m=1..6$ & tag antenna reflection coefficients; the tag re-radiates $1-\Gamma_m$ of what it receives\\
+$f_n,\ \lambda_n = c/f_n$ & frequencies used ($n = 1..N$, $N \le 10$) and their wavelengths \add{(the data use $N = 23$ tones, 775--995\,MHz, 10\,MHz apart: bandwidth $B = 220$\,MHz)}\\
+$y_{2,m}$ & envelope-detector reading at $t_2$ when $t_1$ is in state $m$\\
+$d_1, d_2$ & perpendicular distances of $t_1, t_2$ from the main wall\\
+$t'_1$ & mirror image of $t_1$ in the main wall\\
+\add{$\Gamma_m^{\mathrm{VNA}}$} & \add{$\Gamma_m$ as measured by the VNA, at the RF switch (not at the antenna)}\\
+\add{$\tau$} & \add{switch $\to$ antenna delay, round trip, per tag: $\tau = 2.5$\,ns (\texttt{DELAY\_NS}, \texttt{HW\_DELAY\_NS})}\\
+\add{$\gamma_m = 1-\Gamma_m$} & \add{the load term the code stores and uses (\texttt{tag\_states}, \texttt{build\_s11\_cfg})}\\
+\add{$s$} & \add{wall sweep: distance of both tags from the wall, so $d_1 = d_2 = s$}\\
+\bottomrule
+\end{tabular}
+
+\medskip
+Signals are phasors: a complex number $x$ stands for the waveform $|x|\cos(2\pi f t + \arg x)$. An envelope detector
+outputs $|x|$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=1.05,>=Stealth]
+  \coordinate (E) at (0,4.2);
+  \coordinate (t1) at (-2.3,0);
+  \coordinate (t2) at (2.3,0);
+  \coordinate (R) at (0.2,-1.55);
+  \coordinate (Rr) at (4.6,-0.9);
+  \draw[thick] (-4.5,-1.9) -- (4.0,-1.15);
+  \fill[pattern=north east lines] (-4.5,-1.9) -- (4.0,-1.15) -- (4.0,-1.35) -- (-4.5,-2.1) -- cycle;
+  \node[anchor=north west] at (-4.5,-1.95) {\small main wall};
+  \draw[green!50!black,thick] (0,0) ellipse (3.0 and 1.55);
+  \node[green!50!black,align=left,anchor=east] at (-2.6,2.6) {\small ellipse: $|P-t_1|+|P-t_2| = L'_{12}$\\ \small semi-major axis $= L'_{12}/2$};
+  \draw[blue!70!black,thick,->] (E) -- node[left]{\small $L_1$} (t1);
+  \draw[blue!70!black,thick,->] (E) -- node[right]{\small $L_2$} (t2);
+  \draw[blue!70!black,thick] (t1) -- node[above]{\small $L_{12}$} (t2);
+  \draw[orange!80!black,thick,->] (t1) -- (R);
+  \draw[orange!80!black,thick,->] (R) -- (t2);
+  \draw[violet,dashed,thick] (t1) -- (Rr) -- (t2);
+  \node[violet] at (4.9,-1.2) {\small $L_r$};
+  \node[align=center] at (5.2,0.3) {\small other reflectors\\ \small (lumped)};
+  \draw[dashed,gray] (0,0) -- (0,1.55) node[pos=0.6,right]{\small semi-minor $=\sqrt{d_1 d_2}$};
+  \draw[dashed,gray] (t1) -- (-2.45,-1.75) node[midway,left]{\small $d_1$};
+  \draw[dashed,gray] (t2) -- (2.25,-1.35) node[midway,right]{\small $d_2$};
+  \draw[dashed,gray] (-2.45,-1.75) -- (-2.6,-3.5);
+  \draw[dashed,gray] (-2.6,-3.5) -- (t2) node[pos=0.25,right]{\small $L'_{12} = |t'_1 t_2|$};
+  \fill (E) circle (2pt) node[above]{\small $E$ (exciter, amplitude $A$)};
+  \fill (t1) circle (2pt) node[left]{\small $t_1$};
+  \fill (t2) circle (2pt) node[right]{\small $t_2$};
+  \draw (-2.6,-3.5) circle (2pt) node[left]{\small $t'_1$};
+  \fill (R) circle (1.5pt) node[below right]{\small $R_{12}$};
+  \fill[violet] (Rr) circle (1.5pt);
+  \node[blue!70!black,align=left] at (3.6,3.3) {\small exciter links: any\\ \small number of reflections};
+\end{tikzpicture}
+\caption{Geometry. Blue: direct paths. Orange: tag-to-tag path via the main wall ($L'_{12}$). Dashed violet: lumped path
+for other reflectors ($L_r$). $t'_1$ is the mirror image of $t_1$, so $L'_{12} = |t'_1 t_2|$. The green ellipse has foci
+$t_1, t_2$ and touches the wall at $R_{12}$. Exciter reflections are not drawn; they cancel.
+\add{Wall sweep: $t_1 t_2$ parallel to the wall, $d_1 = d_2 = s$, so $L_{12} = d = 1.20$\,m and $L'_{12} = \sqrt{d^2 + (2s)^2}$
+(1.34--2.44\,m); the semi-minor axis is $s$ itself.}}
+\end{figure}
+
+\section{Channels}
+
+A path of length $L$ multiplies a phasor by $a\,e^{-j2\pi L/\lambda}$: the amplitude drops to $a$ and the phase lags by
+$2\pi L/\lambda$, where $\lambda = c/f$ is the wavelength. Each link is the sum of its paths:
+\begin{align}
+h_1 &= a_1 e^{-j2\pi L_1/\lambda} + a'_1 e^{-j2\pi L'_1/\lambda} + a_{1,r} e^{-j2\pi L_{1,r}/\lambda},\\
+h_2 &= a_2 e^{-j2\pi L_2/\lambda} + a'_2 e^{-j2\pi L'_2/\lambda} + a_{2,r} e^{-j2\pi L_{2,r}/\lambda},\\
+h_{12} &= a_{12} e^{-j2\pi L_{12}/\lambda} + a'_{12} e^{-j2\pi L'_{12}/\lambda} + a_r e^{-j2\pi L_r/\lambda}.\label{eq:h12}
+\end{align}
+In each link the first term is the direct path, the second the path via the main wall, and the third the lumped path
+via all other reflectors. $h_1$ and $h_2$ may contain even more reflections; their form is never needed, because they
+cancel in Section~\ref{sec:reverse}.
+
+The tag-to-tag link is reciprocal, so $h_{12}$ is the same from $t_1$ to $t_2$ as from $t_2$ to $t_1$. For an ideal flat
+wall, $a' = a\,\Gamma_w L/L'$, where $\Gamma_w$ is the wall's reflection coefficient; we will not need this.
+
+\section{Measuring at $t_2$ while $t_1$ backscatters}
+
+$t_1$ receives $S_{E\to t_1} = A h_1$ and $t_2$ receives $S_{E\to t_2} = A h_2$. In state $m$, $t_1$ re-radiates
+$(1-\Gamma_m) A h_1$, which reaches $t_2$ through $h_{12}$:
+\begin{equation}
+S_{t_1\to t_2} = (1-\Gamma_m)\,A\,h_1 h_{12}.
+\end{equation}
+
+\begin{addblock}
+\noindent\textbf{Which $\Gamma_m$.} The VNA measures $\Gamma_m^{\mathrm{VNA}}$ at the switch. The antenna sees it after the
+switch $\to$ antenna line, a round-trip delay $\tau$:
+\begin{equation*}
+\Gamma_m(f) = \Gamma_m^{\mathrm{VNA}}(f)\,e^{-j2\pi f\tau},\qquad \tau = 2.5\ \text{ns},\qquad
+\gamma_m = 1-\Gamma_m .
+\end{equation*}
+This is applied to the S11 data before anything else (\texttt{build\_s11\_cfg} in
+\texttt{calibration\_loading.py}, \texttt{tag\_states} in \texttt{real\_ellipse\_data.py}), not to the final phase or
+to $G$. Without it every distance is about $+75$--$78$\,cm long (the delay sweep gave $+78$\,cm at 0\,ns, $+5$\,cm at
+2.5\,ns, $-10$\,cm at 3\,ns on the rfgen ranging data). The VNA's S11 group delay itself is only 0.3--0.5\,ns, in every
+VNA folder, so the Lin/Phase vs Log/Phase format does not explain it.
+\end{addblock}
+
+The detector at $t_2$ reads the magnitude of the total:
+\begin{equation}
+y_{2,m} = \bigl|A h_2 + (1-\Gamma_m) A h_1 h_{12}\bigr| = |A h_2|\,\Bigl|1 + (1-\Gamma_m)\frac{h_1 h_{12}}{h_2}\Bigr|.
+\end{equation}
+
+\begin{addblock}
+\noindent\textbf{From detector voltage to $y_{2,m}$.} The detector gives a voltage per state (channel), sampled over
+a dwell window. The window is reduced to one number by a percentile (\texttt{Channel\_k\_p30} for the RF generator,
+\texttt{\_p70} for the bladeRF), then converted with the Rx tag's power--voltage polynomial at that frequency:
+$P_{\mathrm{dBm}} = \mathrm{poly}(\ln V_{\mathrm{mV}})$, $y = \sqrt{2\cdot 50\,\Omega\cdot P}$
+(\texttt{mv\_to\_amplitude}). Checked on the wall sweep: the windows are clean (robust spread 0.1\,\% of the level
+typically, $\approx 60$\,dB), so noise is not what limits the result.
+\end{addblock}
+
+The backscattered term is much weaker than the direct one, so $|(1-\Gamma_m)h_1h_{12}/h_2| \ll 1$. For small complex
+$\epsilon$, $|1+\epsilon| \approx 1 + \operatorname{Re}\epsilon$ (first-order Taylor), so
+\begin{equation}
+y_{2,m} \approx |A h_2| + \operatorname{Re}\Bigl\{(1-\Gamma_m)\,|A h_2|\,\frac{h_1 h_{12}}{h_2}\Bigr\}.
+\end{equation}
+Define three real unknowns: $u = |A h_2|$ and the real and imaginary parts of $X + jY = |A h_2|\,h_1 h_{12}/h_2$.
+Substituting them into the equation above:
+\begin{equation}
+y_{2,m} \approx u + \operatorname{Re}\{(1-\Gamma_m)(X+jY)\}.
+\end{equation}
+Multiplying out, $(1-\Gamma_m)(X+jY) = \bigl[(1-\operatorname{Re}\Gamma_m)X + \operatorname{Im}\Gamma_m Y\bigr] + j[\dots]$,
+so taking the real part gives, for each state, an equation linear in $u, X, Y$:
+\begin{equation}
+y_{2,m} = u + (1-\operatorname{Re}\Gamma_m)\,X + \operatorname{Im}\Gamma_m\,Y,\qquad m = 1,\dots,6.
+\end{equation}
+Six equations, three unknowns. Stack them and solve by least squares:
+\begin{equation}
+\begin{bmatrix} y_{2,1}\\ \vdots\\ y_{2,6}\end{bmatrix} =
+\underbrace{\begin{bmatrix} 1 & 1-\operatorname{Re}\Gamma_1 & \operatorname{Im}\Gamma_1\\ \vdots & \vdots & \vdots\\ 1 & 1-\operatorname{Re}\Gamma_6 & \operatorname{Im}\Gamma_6\end{bmatrix}}_{\mathbf M}
+\begin{bmatrix} u\\ X\\ Y\end{bmatrix},\qquad
+\begin{bmatrix} \hat u\\ \hat X\\ \hat Y\end{bmatrix} = (\mathbf M^T\mathbf M)^{-1}\mathbf M^T
+\begin{bmatrix} y_{2,1}\\ \vdots\\ y_{2,6}\end{bmatrix}.
+\end{equation}
+\add{In the code the rows are written with $\gamma_m$: $[\,1,\ \operatorname{Re}\gamma_m,\ -\operatorname{Im}\gamma_m\,]$
+(\texttt{six\_state\_matrix}), which is the same row. Using $\Gamma_m$ or $1-\Gamma_m$ as the basis spans the same
+columns; only the sign convention of $X+jY$ changes. The six-state fit leaves 0.2--0.5\,\% of $\|y\|$ unexplained on the
+wall sweep, rising 1.6--1.8$\times$ for $s \le 40$\,cm.}
+
+$|A h_2|$ cancels in the ratio:
+\begin{equation}
+\boxed{\frac{\hat X + j\hat Y}{\hat u} = \frac{h_1 h_{12}}{h_2}}
+\end{equation}
+
+\section{Reverse direction: the exciter cancels}\label{sec:reverse}
+
+Repeat with $t_2$ backscattering and $t_1$ listening. This gives $h_2 h_{12}/h_1$. Multiply the two results:
+\begin{equation}
+\boxed{G = \frac{h_1 h_{12}}{h_2}\cdot\frac{h_2 h_{12}}{h_1} = h_{12}^2}
+\end{equation}
+$A$, $h_1$, $h_2$ and all exciter reflections cancel. $G$ depends only on the tag-to-tag paths. (Taking $\sqrt G$ would
+leave a sign ambiguity, so we keep $h_{12}^2$.)
+
+\begin{addblock}
+\noindent In the code $G$ is formed per run and averaged over the 3 runs of a reading:
+$G = \operatorname{mean}_{\text{runs}}(\hat z_{a}\hat z_{b})$ (\texttt{pair\_G}). Each direction alone is
+$\hat z_a = h_b h_{12}/h_a$, which still contains the exciter channels, so the ratio $\hat z_a/\hat z_b$ is not a
+reciprocity check: it equals $(h_b/h_a)^2$. Checked on the wall sweep: the exciter amplitude $\hat u$ at each tag does
+not dip where the fit fails, so the exciter is not behind the failures in Section~\ref{sec:sweep}.
+\end{addblock}
+
+\section{Several frequencies}
+
+One frequency gives one complex number, not enough for three lengths. Repeat at $f_1,\dots,f_N$ ($\Gamma_m$ calibrated at
+each). Squaring Eq.~\eqref{eq:h12} at $\lambda_n$:
+\begin{equation}
+\begin{aligned}
+G_n = h_{12}^2 ={}& a_{12}^2 e^{-j2\pi(2L_{12})/\lambda_n} + a'^2_{12} e^{-j2\pi(2L'_{12})/\lambda_n} + a_r^2 e^{-j2\pi(2L_r)/\lambda_n}\\
+&+ 2a_{12}a'_{12} e^{-j2\pi(L_{12}+L'_{12})/\lambda_n} + 2a_{12}a_r e^{-j2\pi(L_{12}+L_r)/\lambda_n} + 2a'_{12}a_r e^{-j2\pi(L'_{12}+L_r)/\lambda_n}.
+\end{aligned}\label{eq:G}
+\end{equation}
+Six complex exponentials. Each path's phase changes with frequency at a rate proportional to its length; that is what
+separates the paths.
+
+\add{Two paths are only separated if their path lengths in Eq.~\eqref{eq:G} differ by more than about $c/B$. With
+$B = 220$\,MHz, $c/B \approx 1.36$\,m. In the wall sweep the excess path $L'_{12} - L_{12}$ is 0.14--1.24\,m, always
+below $c/B$: the wall echo is never a separate peak, only a slow ripple on $G$ with period $c/(L'_{12}-L_{12})$
+= 0.24--2.1\,GHz in frequency (830--2100\,MHz for $s \le 50$\,cm, longer than the band).}
+
+In Eq.~\eqref{eq:G}:
+\begin{itemize}[nosep]
+\item \textbf{Known:} $G_n$ (measured) and $\lambda_n = c/f_n$ (chosen), for $n = 1,\dots,N$.
+\item \textbf{Unknown lengths (3 real):} $L_{12}$ (direct), $L'_{12}$ (via main wall), $L_r$ (via other reflectors).
+\item \textbf{Unknown amplitudes (3 real):} $a_{12}, a'_{12}, a_r$.
+\item \textbf{Total:} $3 + 3 = 6$ real unknowns. Each frequency gives one complex $G_n$, i.e.\ 2 real equations, so at
+least $N = 3$ frequencies are needed.
+\end{itemize}
+Only $L_{12}$ and $L'_{12}$ are needed for the ellipse; the others must be estimated so they do not bias these two.
+
+\paragraph{Frequency compensation.} In free space every amplitude falls as $1/f$, so every term in Eq.~\eqref{eq:G}
+falls as $1/f^2$. Over 775--995\,MHz that is a 65\,\% change in $|G_n|$; over 855--945\,MHz, 22\,\%. Remove it before
+fitting:
+\begin{equation}
+\tilde G_n = \Bigl(\frac{f_n}{\bar f}\Bigr)^2 G_n,\qquad \bar f = \frac1N\sum_{n=1}^N f_n.
+\end{equation}
+$\tilde G_n$ has the form of Eq.~\eqref{eq:G} with all amplitudes taken at $\bar f$, i.e.\ constant. The factor is real,
+so phases and lengths are unchanged. It does not remove other frequency effects (wall reflection coefficient, antenna
+gains, echo from the back of a thick wall).
+
+\add{(\texttt{FREQ\_POWER = 2}, \texttt{compensate\_amplitude}.) On the real data the amplitudes are far from constant
+after this: the sweep-average $|\tilde G_n|$, normalised, varies 0.69--1.77 across the band, and the part of $\tilde G$
+that does not change with $s$ is not one path at $2L_{12}$ (Section~\ref{sec:fixed}). A single correction curve $H(f)$
+learned on one sweep and divided out ($\tilde G/H$) did not help even on that sweep, and differed between the rfgen and
+bladeRF sweeps of the same tags by 26$^\circ$ rms: it is not a multiplicative hardware response that a one-time
+calibration could remove.}
+
+\section{Estimating the lengths}\label{sec:est}
+
+The 6 real unknowns are listed after Eq.~\eqref{eq:G}. They are found in two steps.
+
+\paragraph{Step 1: grid search.} Fix trial lengths $(L_{12}, L'_{12}, L_r)$. Then Eq.~\eqref{eq:G} is linear in its six
+amplitude products, which we fit as six free real numbers:
+\begin{equation}
+\begin{bmatrix}\tilde G_1\\ \vdots\\ \tilde G_N\end{bmatrix} =
+\underbrace{\begin{bmatrix}
+e^{-j2\pi\frac{2L_{12}}{\lambda_1}} & e^{-j2\pi\frac{2L'_{12}}{\lambda_1}} & e^{-j2\pi\frac{2L_r}{\lambda_1}} & e^{-j2\pi\frac{L_{12}+L'_{12}}{\lambda_1}} & e^{-j2\pi\frac{L_{12}+L_r}{\lambda_1}} & e^{-j2\pi\frac{L'_{12}+L_r}{\lambda_1}}\\
+\vdots & \vdots & \vdots & \vdots & \vdots & \vdots\\
+e^{-j2\pi\frac{2L_{12}}{\lambda_N}} & e^{-j2\pi\frac{2L'_{12}}{\lambda_N}} & e^{-j2\pi\frac{2L_r}{\lambda_N}} & e^{-j2\pi\frac{L_{12}+L'_{12}}{\lambda_N}} & e^{-j2\pi\frac{L_{12}+L_r}{\lambda_N}} & e^{-j2\pi\frac{L'_{12}+L_r}{\lambda_N}}
+\end{bmatrix}}_{\boldsymbol\Phi}
+\begin{bmatrix} a_{12}^2\\ a'^2_{12}\\ a_r^2\\ 2a_{12}a'_{12}\\ 2a_{12}a_r\\ 2a'_{12}a_r\end{bmatrix}.
+\end{equation}
+$\boldsymbol\Phi$ and $\tilde{\mathbf G}$ are complex but $\mathbf p$ is real, so least squares fits the real and
+imaginary parts together ($^H$ = conjugate transpose). Solve and record the residual:
+\begin{equation}
+\hat{\mathbf p} = \bigl(\operatorname{Re}\{\boldsymbol\Phi^H\boldsymbol\Phi\}\bigr)^{-1}\operatorname{Re}\{\boldsymbol\Phi^H\tilde{\mathbf G}\},\qquad
+J(L_{12}, L'_{12}, L_r) = \bigl\|\tilde{\mathbf G} - \boldsymbol\Phi\hat{\mathbf p}\bigr\|^2,
+\end{equation}
+where $\tilde{\mathbf G} = [\tilde G_1,\dots,\tilde G_N]^T$ and $\hat{\mathbf p}$ is the fitted six-vector. Pick the
+lengths with the smallest residual, with the direct path shortest:
+\begin{equation}
+\boxed{(\hat L_{12}, \hat L'_{12}, \hat L_r) = \arg\min_{L_{12}<L'_{12},\ L_{12}<L_r} J(L_{12}, L'_{12}, L_r)}
+\end{equation}
+Use a coarse 3-D grid, then refine. Treating the six products as independent gives $3 + 6 = 9$ real unknowns (more than
+the true 6), so this stage needs $N \ge 5$.
+
+\begin{addblock}
+\noindent\textbf{What the code does in Step 1} (\texttt{trial\_grid3}, \texttt{grid\_search3}):
+\begin{itemize}[nosep]
+\item $\hat{\mathbf p}$ is fitted as six \emph{complex} numbers (plain complex least squares, no $\operatorname{Re}\{\cdot\}$).
+Real-valued amplitudes would force every path to have the same carrier phase, which real paths (wall $\Gamma_w$, antenna
+phase) do not.
+\item Grid: $L_{12}$ from 0.05 to 3\,m in 5\,cm steps, the two reflected paths up to 7\,m in 10\,cm steps, ordered
+$\ell_0 < \ell_1 < \ell_2$ with every neighbouring gap $\ge \delta = 0.3$\,m (so also $|L_r - L'_{12}| \ge 0.3$\,m).
+The 3 lowest-$J$ triples more than 0.3\,m apart are kept as starts.
+\end{itemize}
+\end{addblock}
+
+\paragraph{Step 2: structured fit.} The six products come from only three amplitudes, so fit those directly. Starting
+amplitudes from the grid result $\hat{\mathbf p}$ (the cross terms fix the signs):
+\begin{equation}
+\hat a_{12} = \sqrt{\hat p_1},\qquad \hat a'_{12} = \frac{\hat p_4}{2\hat a_{12}},\qquad \hat a_r = \frac{\hat p_5}{2\hat a_{12}}.
+\end{equation}
+Then solve
+\begin{equation}
+\boxed{\min_{L_{12}, L'_{12}, L_r,\ a_{12}, a'_{12}, a_r}\ \sum_{n=1}^N \Bigl|\tilde G_n - \bigl(a_{12}e^{-j2\pi L_{12}/\lambda_n} + a'_{12}e^{-j2\pi L'_{12}/\lambda_n} + a_r e^{-j2\pi L_r/\lambda_n}\bigr)^2\Bigr|^2}
+\end{equation}
+subject to
+\begin{equation}
+L'_{12} \ge L_{12} + \delta,\qquad L_r \ge L_{12} + \delta,\qquad \delta = 0.3\ \text{m}.
+\end{equation}
+\begin{itemize}[nosep]
+\item \textbf{Solver:} bounded trust-region Gauss--Newton (trust-region reflective).
+\item \textbf{Why the bound:} it keeps the direct path shortest, and stops one path from splitting into two near-equal
+lengths with cancelling amplitudes.
+\item \textbf{Starts:} run from the three best well-separated grid points of Step 1; keep the result with the lowest
+residual.
+\item \textbf{Which path is the wall:} of the two reflected paths, $L'_{12}$ is the one with the larger $|a|$; the other
+is $L_r$.
+\end{itemize}
+This has the true 6 real unknowns, needs $N \ge 3$, and is much more stable in a narrow band.
+
+\begin{addblock}
+\noindent\textbf{What the code does in Step 2} (\texttt{refine\_structured}, \texttt{label\_paths}):
+\begin{itemize}[nosep]
+\item Amplitudes are complex: 3 lengths + 3 complex amplitudes = 9 real unknowns.
+\item The lengths are kept ordered with both gaps $\ge \delta$: $\ell_1 = \ell_0 + \delta_1$, $\ell_2 = \ell_1 + \delta_2$,
+$\delta_1, \delta_2 \ge 0.3$\,m. With $L_{12} = 1.2$\,m this means $\hat L'_{12} \ge 1.5$\,m, i.e.\ the fit cannot
+return a wall closer than $s = \tfrac12\sqrt{1.5^2 - 1.2^2} = 45$\,cm.
+\item \textbf{Variant, $L_{12}$ known} (\texttt{fit\_ellipses\_fixed\_L12}): the same two steps with $L_{12}$ fixed
+(e.g.\ to the true $d$); only $L'_{12}$, $L_r$ and the amplitudes are fitted.
+\item \textbf{Weak point found on the wall sweep: the labelling.} ``Larger $|a|$ is the wall'' fails when the wall echo
+is not clearly the strongest reflection. At $s = 98$ and 102\,cm the fit found the wall path but called it $L_r$
+($\hat L_r = 2.51$, 2.79\,m vs true 2.30, 2.37\,m) because $|a'_{12}| \approx |a_r|$; $\hat L'_{12}$ was a 3.9\,m path.
+Choosing, with the ground truth, the closer of the two (``oracle'') fixes those, but the median error barely moves.
+\end{itemize}
+\end{addblock}
+
+\paragraph{Known floor and ceiling (optional).} With tag heights $h_1, h_2$ and room height $H$ known, the floor and
+ceiling paths follow from $L_{12}$ (same mirror argument as Eq.~\eqref{eq:semiminor}):
+\begin{equation}
+L_{\mathrm{floor}} = \sqrt{L_{12}^2 + 4h_1h_2},\qquad L_{\mathrm{ceil}} = \sqrt{L_{12}^2 + 4(H-h_1)(H-h_2)}.
+\end{equation}
+Add $a_{\mathrm{floor}}e^{-j2\pi L_{\mathrm{floor}}/\lambda_n} + a_{\mathrm{ceil}}e^{-j2\pi L_{\mathrm{ceil}}/\lambda_n}$
+inside the bracket of the structured fit. No new lengths, two new real amplitudes: 8 real unknowns, $N \ge 4$. The lumped
+path then covers only furniture and other walls.
+
+\add{Not used in the pipeline. Tested on the wall sweep (tags 1.5\,m above the floor: $L_{\mathrm{floor}} = 3.23$\,m):
+the floor path is real (median leftover $J$ with the true lengths drops from 0.29 to 0.21) but it does not remove the
+failures of Section~\ref{sec:sweep}.}
+
+\section{The ellipse}
+
+Origin at the midpoint of $t_1 t_2$, $x$-axis from $t_1$ to $t_2$:
+\begin{equation}
+\boxed{\frac{x^2}{(\hat L'_{12}/2)^2} + \frac{y^2}{(\hat L'^2_{12} - \hat L^2_{12})/4} = 1}
+\end{equation}
+\begin{itemize}[nosep]
+\item Foci $(\pm\hat L_{12}/2, 0)$; semi-major axis $\hat L'_{12}/2$; eccentricity $\hat L_{12}/\hat L'_{12}$.
+\item Semi-minor axis $\tfrac12\sqrt{\hat L'^2_{12} - \hat L^2_{12}} = \sqrt{d_1 d_2}$.
+\item $\hat L_r$ is not used.
+\end{itemize}
+
+\textbf{Tangent to the wall:} $R_{12}$ minimizes $|P - t_1| + |P - t_2|$ over the wall (Heron), so the ellipse touches
+the wall only there.
+
+\textbf{Semi-minor axis:} with the wall on the $x$-axis, $t_1 = (x_1, d_1)$, $t_2 = (x_2, d_2)$, $t'_1 = (x_1, -d_1)$:
+\begin{equation}
+L_{12}^2 = (x_2-x_1)^2 + (d_2-d_1)^2,\quad L'^2_{12} = (x_2-x_1)^2 + (d_2+d_1)^2 \implies L'^2_{12} - L_{12}^2 = 4d_1d_2.\label{eq:semiminor}
+\end{equation}
+Only the product $d_1 d_2$ is known, not each distance. Without anchors, the ellipse's position in the room is unknown.
+
+\add{Wall sweep: $d_1 = d_2 = s$, so the semi-minor axis is the wall distance itself,
+$\hat s = \tfrac12\sqrt{\hat L'^2_{12} - \hat L^2_{12}}$; this is what the ``wall distance'' plots in
+\texttt{wall\_sweep\_real.ipynb} show.}
+
+% ======================================================================================================== new
+\begin{addblock}
+\section{What the real wall sweep shows}\label{sec:sweep}
+
+The per-position fit of Section~\ref{sec:est} on the wall sweep (775--995\,MHz), wall distance $\hat s$ vs the truth:
+
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{rfgen} & \multicolumn{2}{c}{bladeRF}\\
+ & median / p90 $|\text{err}|$ & $r$ & median / p90 $|\text{err}|$ & $r$\\
+\midrule
+$s \ge 30$\,cm, free fit & 23 / 87\,cm & 0.38 & 24 / 192\,cm & 0.10\\
+$s \ge 50$\,cm, free fit & 19 / 68\,cm & 0.50 & 20 / 192\,cm & $-0.08$\\
+$s \ge 50$\,cm, oracle choice of $L'_{12}$ vs $L_r$ & 18 / 45\,cm & 0.59 & & \\
+$s \ge 50$\,cm, $L_{12}$ fixed to 1.20\,m & 18 / 54\,cm & 0.57 & & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Two kinds of failure: (i) for $s < 50$\,cm $\hat L'_{12}$ \emph{falls} while the truth rises (the ``inverse'' trend),
+and (ii) isolated outliers near $s = 58$--60, 78--80 and 98--102\,cm, where $\hat L'_{12}$ jumps to 3.9--5.5\,m.
+
+\paragraph{Diagnosis.} Fitting each reading with the \emph{true} lengths ($L_{12} = 1.2$\,m, $L'_{12}$ true; only $L_r$
+and the amplitudes free) shows what the data contain:
+\begin{itemize}[nosep]
+\item The wall amplitude $|a'_{12}/a_{12}|$ is not smooth in $s$: it peaks near $s = 46$, 70, 89\,cm and dips near 58,
+79, 101\,cm, about every 20--22\,cm.
+\item The leftover $J$ peaks exactly at the dips: 0.31--0.36 at 78--80\,cm vs 0.07--0.09 at 88--92\,cm. There the
+three-path model cannot describe $\tilde G$ even with the right lengths; the free fit finds wrong lengths with a
+\emph{lower} $J$ than the true ones.
+\item Period: the wall path grows by $dL'_{12}/ds = 4s/L'_{12} \approx 1.5$--1.7 per unit $s$, so the wall term's phase
+turns once every $\lambda/(dL'_{12}/ds) \approx 34/1.6 \approx 20$--22\,cm of $s$. The dips are the wall term turning
+against something in $\tilde G$ that does not change with $s$.
+\end{itemize}
+
+\paragraph{Ruled out.} Bad samples or noise (windows clean, flagged windows 0\,\% at the outlier positions, $G$ repeats
+over runs to $\approx 2$\,\%); a hardware-delay error (best common shift of all paths $+0.04$\,m); the floor bounce (helps,
+does not remove the dips); an exciter standing wave at the tags ($\hat u$ does not dip there); any single extra fixed
+path at 1.3--5\,m (none removes the dips).
+
+\paragraph{Cause.} The part of $\tilde G$ that is the same at every $s$ is not one clean direct path: only 47--65\,\% of its
+energy (depending on the collection and on which readings are averaged) fits $a_{12}^2 e^{-j2\pi(2L_{12})/\lambda_n}$. The rest is fixed clutter with structure
+across frequency (not one reflector, not a multiplicative response). The per-position fit has to explain this clutter and
+the wall echo with three paths; as $s$ changes the wall term rotates against it, and where they partly cancel the fit
+gives the wall up. For $s < 50$\,cm the wall signature is a slow tilt over the band (excess path $\ll c/B$) and the same
+clutter hides it. The simulator works because its $G$ has no such clutter: it generates $y$ with the same exact
+$\gamma_m$ the solver uses, and its paths have constant gains.
+
+\section{Removing the fixed part of $G$}\label{sec:fixed}
+
+When the tags move (here: away from the wall), the wall term's phase rotates several times while the fixed part stays
+put, so the fixed part is the average of $\tilde G$ over the readings $i = 1,\dots,K$ (no ground truth):
+\begin{equation*}
+\bar G_n = \frac1K\sum_{i=1}^K \tilde G_{i,n},\qquad R_{i,n} = \tilde G_{i,n} - \bar G_n .
+\end{equation*}
+\textbf{$L_{12}$ from the fixed part.} Its strongest path is the direct one, at $2L_{12}$:
+\begin{equation*}
+\hat L_{12} = \arg\max_L\ \Bigl|\sum_n \bar G_n\, e^{+j2\pi(2L)/\lambda_n}\Bigr| .
+\end{equation*}
+\textbf{$L'_{12}$ from the moving part.} The strongest term left in $R_i$ is the cross term
+$2a_{12}a'_{12}e^{-j2\pi(L_{12}+L'_{12})/\lambda_n}$. A matched filter over the path sum $p$ finds it:
+\begin{equation*}
+\hat p_i = \arg\max_p\ \Bigl|\sum_n R_{i,n}\, e^{+j2\pi p/\lambda_n}\Bigr|,\qquad
+\hat L'_{12,i} = \hat p_i - \hat L_{12},\qquad
+\hat s_i = \tfrac12\sqrt{\hat L'^2_{12,i} - \hat L^2_{12}} .
+\end{equation*}
+(\texttt{wall\_sweep\_real.ipynb}, last two sections; the first uses $L_{12} = d$, the second $\hat L_{12}$.)
+
+\begin{center}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+$s \ge 30$\,cm & \multicolumn{2}{c}{rfgen} & \multicolumn{2}{c}{bladeRF}\\
+ & median / p90 $|\text{err}|$ & $r$ & median / p90 $|\text{err}|$ & $r$\\
+\midrule
+$\hat L_{12}$ from $\bar G$ & 1.200\,m (true 1.20) & & 1.200\,m (true 1.20) & \\
+wall distance $\hat s$, free fit (Section~\ref{sec:est}) & 23 / 87\,cm & 0.38 & 24 / 192\,cm & 0.10\\
+wall distance $\hat s$, fixed part removed & 16 / 29\,cm & 0.89 & 17 / 27\,cm & 0.91\\
+$\hat L'_{12}$, fixed part removed & 25 / 42\,cm & 0.91 & 27 / 46\,cm & 0.92\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The outliers and the inverse trend are gone; what is left is a steady bias ($\hat s$ about 16\,cm too large). The
+$\hat L_{12}$ peak is broad (99.4\,\% of its height at $\pm5$\,cm), so its exact value leans on the 2.5\,ns delay being
+right.
+
+\paragraph{Limits.} The average needs movement that rotates the wall phase several times ($\approx 20$\,cm of $s$ per
+turn here) while the clutter stays fixed. A single placement (one room-sweep pair) has nothing to average; it would need
+a background measurement of the same pair without the wall, or a few small moves of the pair. The matched filter ignores
+the wall$^2$ term, and part of the wall term leaks into $\bar G$.
+\end{addblock}
+
+\end{document}

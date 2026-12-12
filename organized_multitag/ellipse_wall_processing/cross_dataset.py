@@ -214,7 +214,7 @@ def prepare(name, solve_band=(775, 995)):
     """Per-pair DataFrame (ground truth, envelope fit, quality, per-run θ) and G for one dataset (cached)."""
     import pickle
     import ecc_svr as es
-    cache = red.CACHE_DIR / f"xd_prepared_{name}{version(name)}_delay{red.DELAY_NS:g}ns.pkl"
+    cache = red.CACHE_DIR / f"xd_prepared_{name}{version(name)}_s11delay{red.DELAY_NS:g}ns.pkl"   # delay in the Tx S11 (older caches: on G)
     if cache.exists():
         out = pickle.load(open(cache, "rb"))
         if "nearest_wall_dist_m" not in out["df"]:          # caches written before that column existed

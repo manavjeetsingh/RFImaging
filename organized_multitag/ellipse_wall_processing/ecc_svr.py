@@ -36,7 +36,7 @@ def pair_quality(env, cfg, tag_mac, delay_ns=red.DELAY_NS, agg=red.AGG):
     env = env.assign(_y=list(red.amplitudes(env, cfg, tag_mac, agg)))
     freqs = np.sort(env.freq_mhz.unique()).astype(float) * 1e6
     F = len(freqs)
-    states = {t: red.tag_states(cfg, tag_mac[t], freqs) for t in tag_mac}
+    states = {t: red.tag_states(cfg, tag_mac[t], freqs, delay_ns) for t in tag_mac}
     rows = []
     for exp, e in env.groupby("exp", sort=False):
         runs = np.sort(e.run.unique())
@@ -50,7 +50,7 @@ def pair_quality(env, cfg, tag_mac, delay_ns=red.DELAY_NS, agg=red.AGG):
             for b in tags[i + 1:]:
                 ya, yb = Y[(a, b)], Y[(b, a)]
                 za, zb = tes.solve_six_states(ya, states[b][None]), tes.solve_six_states(yb, states[a][None])
-                G = za * zb * np.exp(2j * np.pi * freqs * 2 * delay_ns * 1e-9)            # (runs, F)
+                G = za * zb                                                               # (runs, F), delay in the states
                 Gm = np.nanmean(G, axis=0)
                 res = []
                 for y, gam in ((ya, states[b]), (yb, states[a])):

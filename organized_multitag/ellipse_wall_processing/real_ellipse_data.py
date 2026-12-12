@@ -9,9 +9,11 @@ collection CSV. The per-channel voltages (Channel_<k>_p70) go through the Rx tag
 (phase_calc_improved.mv_to_amplitude), the Tx tag's VNA S11 (linear, all_s11_linear.csv as in v4) gives its states
 Γ_m and γ_m = 1 − Γ_m as in
 the simulator, and tag_ellipse_solver.solve_six_states returns ẑ per direction. G = ẑ_a ẑ_b (a sign or constant
-offset in γ cancels or is absorbed by the LS constant). The real hardware has an extra ≈2.5 ns delay per direction
-(reprocess_improvedv4.py, measured against true distances; v3's sim-fitted value was 2.65 ns), i.e. G carries
-e^{-j2πf·2τ}: remove it with delay_ns, or the fitted L12 and L'12 are each ≈ cτ = 0.75 m too long. G is averaged over the three runs.
+offset in γ cancels or is absorbed by the LS constant). The VNA measures Γ at the tag's switch, but the tag re-radiates
+at its antenna: the switch -> antenna path adds ≈2.5 ns round trip per tag (reprocess_improvedv4.py / firmware
+HW_DELAY_NS, measured against true distances). It is applied where it physically is, in the Tx states:
+Γ_ant(f) = Γ_meas(f) e^{-j2πf·τ} before γ = 1 − Γ_ant (tag_states, delay_ns), not as a phase ramp on G afterwards;
+without it the fitted L12 and L'12 are each ≈ cτ = 0.75 m too long. G is averaged over the three runs.
 
 Ground truth. Tags sit on floor labels (positions.txt / the leapfrog pattern), at the label markers of the room scan
 (roomscans/merged_markers.csv), TAG_HEIGHT_M above the floor. Walls are the planes found in the scan by
@@ -40,7 +42,7 @@ AGG = "p70"                 # per-channel aggregate used by the pipeline (v1+); 
 TAG_HEIGHT_M = 1.0          # tags 1 m above the floor (user, 2026-11-03)
 CEILING_M = 3.51            # 99.5th percentile of the scan's z
 DATA_VERSION = "_improvedv4"  # processed CSV every real dataset is read from (reprocess_improvedv4.py)
-DELAY_NS = 2.5              # real-hardware delay per direction removed from G (reprocess_improvedv4.DELAY_NS)
+DELAY_NS = 2.5              # switch -> antenna delay (round trip, per tag) applied to the Tx S11 (reprocess_improvedv4.DELAY_NS)
 
 
 # ---------------------------------------------------------------- experiments and raw channel voltages
@@ -126,26 +128,27 @@ def amplitudes(env, cfg, tag_mac, agg=AGG):
     return out
 
 
-def tag_states(cfg, mac, freqs_hz):
-    """γ_m = 1 − Γ_m (6, F) of one tag from its linear VNA S11."""
+def tag_states(cfg, mac, freqs_hz, delay_ns=DELAY_NS):
+    """γ_m = 1 − Γ_m (6, F) of one tag from its linear VNA S11, with Γ moved from the VNA plane (switch) to the
+    antenna: Γ_ant = Γ_meas e^{-j2πf·delay_ns} (delay_ns = 0: Γ as measured)."""
     g = []
     for ch in CHANNELS:
         s = cfg["s11"][mac][ch]
         amp = np.interp(freqs_hz, s["freq"], s["amp"])
         ph = np.interp(freqs_hz, s["freq"], np.unwrap(s["phase"]))
-        g.append(1.0 - amp * np.exp(1j * ph))
+        g.append(1.0 - amp * np.exp(1j * (ph - 2 * np.pi * freqs_hz * delay_ns * 1e-9)))
     return np.array(g)
 
 
 # ---------------------------------------------------------------- G per tag pair
 
 def pair_G(env, cfg, tag_mac, delay_ns=DELAY_NS, agg=AGG):
-    """G (pairs, F) = mean over runs of ẑ_a ẑ_b · e^{+j2πf·2τ} for every unordered pair a < b of every experiment.
-    Returns (pairs DataFrame [exp, a, b], freqs_hz (F,), G)."""
+    """G (pairs, F) = mean over runs of ẑ_a ẑ_b for every unordered pair a < b of every experiment, ẑ fitted with
+    the Tx states at the antenna (tag_states, delay_ns). Returns (pairs DataFrame [exp, a, b], freqs_hz (F,), G)."""
     env = env.assign(_y=list(amplitudes(env, cfg, tag_mac, agg)))
     freqs = np.sort(env.freq_mhz.unique()).astype(float) * 1e6
     F = len(freqs)
-    states = {t: tag_states(cfg, tag_mac[t], freqs) for t in tag_mac}
+    states = {t: tag_states(cfg, tag_mac[t], freqs, delay_ns) for t in tag_mac}
     rows, Gs = [], []
     for exp, e in env.groupby("exp", sort=False):
         runs = np.sort(e.run.unique())
@@ -160,7 +163,7 @@ def pair_G(env, cfg, tag_mac, delay_ns=DELAY_NS, agg=AGG):
             for b in tags[i + 1:]:
                 za = tes.solve_six_states(Y[(a, b)], states[b][None])     # a listens while b cycles its states
                 zb = tes.solve_six_states(Y[(b, a)], states[a][None])
-                G = np.nanmean(za * zb, axis=0) * np.exp(2j * np.pi * freqs * 2 * delay_ns * 1e-9)
+                G = np.nanmean(za * zb, axis=0)
                 rows.append({"exp": exp, "a": a, "b": b})
                 Gs.append(G)
     return pd.DataFrame(rows), freqs, np.array(Gs)

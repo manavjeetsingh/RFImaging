@@ -1,4 +1,6 @@
-"""Theta / attenuation calc, split out of ribbn_scripts/processing/phase_cal.py (cal_theta_et_al)."""
+"""Theta / attenuation calc: ribbn_scripts/processing/phase_cal.py (cal_theta_et_al) with 1 - S11, plus bidirectional."""
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -10,47 +12,32 @@ def channel_levels(samples, q=PERCENTILE):
     return {ch: float(np.percentile(v, q)) for ch, v in samples.items()}
 
 
-def pv_to_dbm(adc_mv, pv_poly):
-    return np.polyval(pv_poly, np.log(adc_mv))   # PV poly: ln(mV) -> dBm
+def cal_theta_et_al(adcs, rxName, txName, cfg, freq):
+    """ribbn_scripts phase_cal.cal_theta_et_al; cfg['s11'] already holds the load term 1 - S11. freq in Hz.
 
+    Fit per channel k: amp_k = V + beta |1 - G_k| cos(theta - angle(1 - G_k)), h rows [1, a cos p, a sin p].
+    """
+    amp = []
+    phi = []
+    attn = []
+    for channel in adcs.keys():
+        dbm = np.polyval(cfg['pv'][rxName][freq]['polynomial'], np.log(adcs[channel]))
+        uW = np.power(10, (dbm - 30) / 10) * 1e6
+        amp.append(np.sqrt(uW * 50 * 2))
 
-def dbm_to_amp(dbm):
-    uW = np.power(10, (dbm - 30) / 10) * 1e6
-    return np.sqrt(uW * 50 * 2)   # peak amplitude into 50 ohm
+        s11 = cfg['s11'][txName][channel]   # holds 1 - Gamma_ant (calibration_loading.build_s11_cfg)
+        phi.append(np.interp(freq, s11['freq'], np.unwrap(s11['phase'])))
+        attn.append(np.interp(freq, s11['freq'], s11['amp']))
 
+    h = []
+    for a, p in zip(attn, phi):
+        h.append([1, a * np.cos(p), a * np.sin(p)])
+    out = np.matmul(np.matmul(np.linalg.inv(np.matmul(np.transpose(h), h)), np.transpose(h)), amp)
+    theta_deg = np.rad2deg(math.atan2(out[2], out[1]))
+    V = out[0]
+    beta = math.sqrt(out[1] * out[1] + out[2] * out[2])
 
-def pv_amp(adc_mv, rx_mac, cfg, freq):
-    return dbm_to_amp(pv_to_dbm(adc_mv, cfg["pv"][rx_mac][freq]["polynomial"]))
-
-
-def s11_at(tx_mac, channel, cfg, freq):
-    """(phi rad, attn linear) of the Tx tag's channel load at freq (Hz)."""
-    s11 = cfg["s11"][tx_mac][channel]
-    phi = np.interp(freq, s11["freq"], np.unwrap(s11["phase"]))
-    attn = np.interp(freq, s11["freq"], s11["amp"])
-    return phi, attn
-
-
-def design_matrix(attn, phi):
-    attn, phi = np.asarray(attn), np.asarray(phi)
-    return np.column_stack([np.ones_like(attn), 1-attn * np.cos(phi), attn * np.sin(phi)])   # rows [1, a cos p, a sin p]
-
-
-def lstsq_fit(h, amp):
-    return np.linalg.inv(h.T @ h) @ h.T @ np.asarray(amp)   # normal equations, as phase_cal.py
-
-
-def unpack_fit(out):
-    """(theta_deg, V, beta) from fit [V, beta cos theta, beta sin theta]."""
-    return np.rad2deg(np.arctan2(out[2], out[1])), out[0], np.hypot(out[1], out[2])
-
-
-def cal_theta_et_al(adcs, rx_mac, tx_mac, cfg, freq):
-    """phase_cal.cal_theta_et_al: adcs {ch: mV}, MACs, freq Hz -> (theta_deg, V, beta)."""
-    chans = list(adcs.keys())
-    amp = [pv_amp(adcs[ch], rx_mac, cfg, freq) for ch in chans]
-    phi, attn = zip(*(s11_at(tx_mac, ch, cfg, freq) for ch in chans))
-    return unpack_fit(lstsq_fit(design_matrix(attn, phi), amp))
+    return theta_deg, V, beta
 
 
 def unidirectional(df, cfg, tag_mac, q=None):

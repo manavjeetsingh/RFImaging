@@ -11,7 +11,7 @@ Channel_<k>_median; a missing or older-than-its-collection improvedv4 CSV is (re
 same wall distance (a repeated position): load_sweep(repeats="separate") keeps each as its own reading (one row of G
 per file, same s), repeats="pool" merges them into one position (runs renumbered one after the other, G the mean over
 all of them). A run missing any (direction, frequency) row is dropped with a warning. G per position comes from real_ellipse_data.pair_G (PV polynomial ->
-six-state LS with the Tx S11 -> G = ẑ_a ẑ_b, mean of the 3 runs, red.DELAY_NS per direction removed).
+six-state LS with the Tx S11 moved to the antenna by red.DELAY_NS -> G = ẑ_a ẑ_b, mean of the 3 runs).
 
 Ground truth. Both tags at distance s from the wall, d apart and parallel to it: the direct path L12 = d, the wall bounce
 (= the major axis of the ellipse with foci at the tags that touches the wall) L'12 = √(d² + (2s)²), e = d / L'12.
