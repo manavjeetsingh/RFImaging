@@ -4,7 +4,7 @@ tag pair from the envelope detectors, plus a geometric ground truth for the refl
 Signals. Every row of an experiment CSV is one (Rx, Tx, frequency, run): the Rx tag's envelope detector while the Tx
 tag cycles its six states (channels 1, 3, 4, 6, 7, 8). Every real dataset is read from its improvedv4 CSV
 (phase_calc_improvements/reprocess_improvedv4.py: v1's robust MPP extraction, despiking and 70th-percentile channel
-aggregate, linear S11, 2.5 ns delay removed from the unidirectional phase, PV-out-of-range flag), never from the
+aggregate, linear S11 with the 2.5 ns delay in the Tx S11 and the 1 − S11 load term, PV-out-of-range flag), never from the
 collection CSV. The per-channel voltages (Channel_<k>_p70) go through the Rx tag's PV polynomial to an amplitude
 (phase_calc_improved.mv_to_amplitude), the Tx tag's VNA S11 (linear, all_s11_linear.csv as in v4) gives its states
 Γ_m and γ_m = 1 − Γ_m as in
@@ -68,7 +68,7 @@ def processed_agg(f):
 
 def read_processed_csv(f, agg=None):
     """Rows of one processed (improvedv4) experiment CSV: [rx, tx, freq_mhz, run, <agg>_<k>, median_<k>, theta_dir (rad,
-    v4's Unidirectional Phase: linear S11, percentile aggregate, delay removed), pv_out (1 = PV Out Of Range flagged)].
+    v4's Unidirectional Phase: linear 1 − S11 with the delay in S11, percentile aggregate), pv_out (1 = PV Out Of Range flagged)].
     agg: the percentile aggregate to read ("p70", "p30"); None = the one the CSV holds (processed_agg). Rows whose
     v4 processing failed keep NaN channels."""
     agg = agg or processed_agg(f)

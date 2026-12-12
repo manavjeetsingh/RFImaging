@@ -9,7 +9,12 @@ all_s11_linear.csv (written by calibrations/vna_data_prc_linear.py, which detect
 stores both Amp_dB and Amp_lin), so no unit is assumed here. Frequencies and Phases are used as before: phase in deg ->
 rad, unwrapped and interpolated at the row's frequency by phase_calc_original.cal_theta_et_al.
 
-The delay. v4 removes DELAY_NS = 2.5 ns from every unidirectional phase (Phase - 360 * f * tau, as in v3). The value is
+The delay (--delay-in, default s11). "s11": the 2.5 ns is applied where it physically is, to the Tx reflection
+coefficient, Gamma_ant(f) = Gamma_VNA(f) * exp(-j 2 pi f tau), and the six-state fit uses the load term
+1 - Gamma_ant (phase / amp = np.angle / np.abs of it), as fixing_offset/calibration_loading.build_s11_cfg and
+real_ellipse_data.tag_states do; nothing is subtracted from the phase afterwards. "phase" (the original v4): the fit
+uses Gamma_VNA itself and DELAY_NS is removed from every unidirectional phase (Phase - 360 * f * tau, as in v3); with
+Gamma itself the two placements give the same phase, with 1 - Gamma they do not. The value is
 measured on the multitag ranging data against ground-truth distances: the unwrapped link phase gives d + c * 2.5 ns
 (~ +0.75 m) at every link length with the linear S11, and removing 2.5 ns brings the unwrap error from ~76 cm to ~14 cm
 (median). v3's 2.65 ns was fitted against the simulation (real - sim slope) instead. collection.py applies the same
@@ -68,8 +73,10 @@ def collection_percentile(csv, default=PERCENTILE):
     return float(q[0])
 
 
-def build_s11_cfg_linear(s11_linear):
-    """cfg['s11'][mac][channel] = {'freq' (Hz), 'phase' (rad), 'amp' (linear |S11|)} from all_s11_linear.csv."""
+def build_s11_cfg_linear(s11_linear, s11_delay_ns=None):
+    """cfg['s11'][mac][channel] = {'freq' (Hz), 'phase' (rad), 'amp' (linear)} from all_s11_linear.csv.
+    s11_delay_ns None: Gamma_VNA as measured (the original v4). A number: the load term 1 - Gamma_ant with
+    Gamma_ant = Gamma_VNA * exp(-j 2 pi f s11_delay_ns), as calibration_loading.build_s11_cfg."""
     df = pd.read_csv(s11_linear)
     missing = {"Tag MAC", "Channel", "Frequencies", "Phases", "Amp_lin"} - set(df.columns)
     if missing:
@@ -85,26 +92,33 @@ def build_s11_cfg_linear(s11_linear):
         if not (np.all(amp > 0) and amp.max() <= LINEAR_MAX):
             raise ValueError(f"{s11_linear}: {r['Tag MAC']} channel {r['Channel']}: Amp_lin "
                              f"{amp.min():.3g} ... {amp.max():.3g} is not a linear |S11| in (0, {LINEAR_MAX}]")
+        if s11_delay_ns is not None:
+            g = 1 - amp * np.exp(1j * (phase - 2 * np.pi * freq * s11_delay_ns * 1e-9))   # 1 - Gamma_ant
+            phase, amp = np.angle(g), np.abs(g)
         out.setdefault(r["Tag MAC"].replace("_", ":"), {})[int(r["Channel"])] = {"freq": freq, "phase": phase,
                                                                                  "amp": amp}
     return out
 
 
-def load_hw_config_v4(s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_DATA_PATH):
-    return {"s11": build_s11_cfg_linear(s11_linear), "pv": pco.build_pv_cfg(pd.read_csv(pv_data))}
+def load_hw_config_v4(s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_DATA_PATH, s11_delay_ns=None):
+    return {"s11": build_s11_cfg_linear(s11_linear, s11_delay_ns), "pv": pco.build_pv_cfg(pd.read_csv(pv_data))}
 
 
 def process_csv(csv, overwrite=False, s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_DATA_PATH,
                 mac_tag_file=v2.MAC_TAG_FILE, delay_ns=DELAY_NS, alpha_ratio=v3.ALPHA_RATIO, percentile=None,
-                suffix=SUFFIX):
-    """percentile: channel aggregate (None: the CSV's 'Aggregation Percentile', else 70). suffix: output name
+                suffix=SUFFIX, delay_in="s11"):
+    """delay_in: "s11" (delay_ns in the Tx S11, 1 - Gamma_ant, phase not shifted) or "phase" (the original v4).
+    percentile: channel aggregate (None: the CSV's 'Aggregation Percentile', else 70). suffix: output name
     <stem><suffix>.csv, e.g. "_improvedv4_p30" to keep a forced-percentile version next to the default one."""
     csv = Path(csv)
     dst = csv.with_name(f"{csv.stem}{suffix}.csv")
     if dst.exists() and not overwrite:
         return f"{csv.parent.name}: {dst.name} exists, skipped (--overwrite to redo)"
     t0 = time.time()
-    cfg = load_hw_config_v4(s11_linear, pv_data)
+    if delay_in not in ("s11", "phase"):
+        raise ValueError(f"delay_in must be 's11' or 'phase', not {delay_in!r}")
+    cfg = load_hw_config_v4(s11_linear, pv_data, delay_ns if delay_in == "s11" else None)
+    phase_delay_ns = 0.0 if delay_in == "s11" else delay_ns
     tag_mac, pv_ranges = pco.load_tag_mac_mapping(mac_tag_file), v3.load_pv_ranges(pv_data)
     cols = list(pd.read_csv(csv, nrows=0).columns)
     channels = channels_from_header(cols)
@@ -116,12 +130,12 @@ def process_csv(csv, overwrite=False, s11_linear=S11_LINEAR_PATH, pv_data=v2.PV_
     n, flags = 0, pd.Series(dtype=int)
     with open(tmp, "w", newline="") as fh:
         for i, chunk in enumerate(v3.v2_rows(csv, channels, cfg, tag_mac, errors, q)):
-            chunk = v3.transform_chunk(chunk, channels, tag_mac, pv_ranges, delay_ns, alpha_ratio, q)
+            chunk = v3.transform_chunk(chunk, channels, tag_mac, pv_ranges, phase_delay_ns, alpha_ratio, q)
             flags = flags.add(chunk[v3.PV_FLAG_COL].replace("", "in range").value_counts(), fill_value=0)
             chunk.reindex(columns=out_cols, fill_value="").to_csv(fh, index=False, header=(i == 0))
             n += len(chunk)
     os.replace(tmp, dst)
-    msg = (f"{csv.parent.name}: {n} rows -> {dst.name} (p{q:g}) in {time.time() - t0:.0f}s, {len(errors)} failed; "
+    msg = (f"{csv.parent.name}: {n} rows -> {dst.name} (p{q:g}, {delay_ns:g} ns in {delay_in}) in {time.time() - t0:.0f}s, {len(errors)} failed; "
            f"PV range: " + ", ".join(f"{k} {int(v)}" for k, v in flags.items()))
     return msg + "".join(f"\n      {e}" for e in errors[:3])
 
@@ -132,7 +146,10 @@ def main():
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="experiments processed in parallel")
     ap.add_argument("--overwrite", action="store_true", help=f"redo experiments that already have a {SUFFIX} CSV")
     ap.add_argument("--delay-ns", type=float, default=DELAY_NS,
-                    help="extra real delay removed from every unidirectional phase (ns)")
+                    help="switch -> antenna hardware delay (ns), applied where --delay-in says")
+    ap.add_argument("--delay-in", choices=("s11", "phase"), default="s11",
+                    help="s11: Gamma_ant = Gamma e^{-j2pi f tau} and the fit uses 1 - Gamma_ant (default); "
+                         "phase: the original v4 (Gamma itself, tau removed from the phase)")
     ap.add_argument("--alpha-ratio", type=float, default=v3.ALPHA_RATIO,
                     help="real / sim alpha-hat ratio; every unidirectional beta is divided by it")
     ap.add_argument("--s11-linear", type=Path, default=S11_LINEAR_PATH,
@@ -155,11 +172,11 @@ def main():
     csvs = (sorted(c for c in args.data_dir.glob("*.csv") if not re.search(r"_improvedv\d+(_p\d+)?$", c.stem)) if args.flat
             else v2.experiment_csvs(args.data_dir))
     print(f"{len(csvs)} experiments in {args.data_dir}, {args.jobs} jobs; S11 {args.s11_linear}; delay "
-          f"{args.delay_ns:g} ns ({0.36 * args.delay_ns:.3f} deg/MHz), beta / {args.alpha_ratio:g}")
+          f"{args.delay_ns:g} ns in {args.delay_in}, beta / {args.alpha_ratio:g}")
     t0 = time.time()
     with ProcessPoolExecutor(max_workers=args.jobs) as ex:
         futs = {ex.submit(process_csv, c, args.overwrite, args.s11_linear, args.pv_data, args.mac_tag_file,
-                          args.delay_ns, args.alpha_ratio, args.percentile): c for c in csvs}
+                          args.delay_ns, args.alpha_ratio, args.percentile, SUFFIX, args.delay_in): c for c in csvs}
         for f in as_completed(futs):
             try:
                 print("  " + f.result(), flush=True)
